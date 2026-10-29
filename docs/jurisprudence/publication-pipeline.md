@@ -1,50 +1,35 @@
 # Publication Pipeline
 
-El pipeline de publicación implementa un flujo controlado para evaluar y, cuando corresponde, materializar la exposición pública de registros de Jurisprudencia.
+El pipeline de publicación implementa el flujo controlado para evaluar y, cuando corresponde, materializar la exposición pública de registros de Jurisprudencia en `C:\Projects\Buholex-rev\WebBuholex` (`HEAD 5763c5a`).
 
-## Producción
-`Production = FROZEN`
-La existencia del host o processor en código no equivale a cron activado ni a publicación habilitada en Production.
+---
 
-## Flujo
+## 1. Estado Operativo en Production vs. Publicación Dinámica Institucional
+
+- **Deployment general de Production (`HEAD 5763c5a`)**: activo y verificado en `https://www.buholex.com`.
+- **Piloto real en Production (`e4bb9fa`)**: existe un piloto real de jurisprudencia (`1417-2005-AA/TC`) ya ingerido en Production mediante el flujo canónico `lib/jurisprudence/jurisprudence-production-ingestion.ts`.
+- **Workflow dinámico administrativo (`D3-B6` / Outbox / Cron Host)**:
+  - La composición completa del runtime institucional (`createJurisprudencePublicationExecutionRuntime`: editorial → dossier → authorization → publication command → outbox → processor → public projection) está implementada y probada en código (`CODE_AVAILABLE` / `TESTED`).
+  - El host protegido del cron de publicación (`/api/internal/cron/jurisprudence-publication`) está disponible y probado en código (`CODE_AVAILABLE` / `TESTED`); su estado actual de programación/activación en Production no ha sido verificado en vivo durante esta actualización documental (`NOT_LIVE_VERIFIED`).
+  - Asimismo, **no toda la publicación dinámica está terminada**: la validación E2E viva completa del workflow administrativo de governance/publication runtime (`D3-B6`) continúa como trabajo pendiente.
+
+---
+
+## 2. Flujo del Pipeline Institucional
 `publication command -> outbox -> processor -> public projection`
 
-## Componentes y Responsabilidades
-
-- **Publication command:**
-  - `validates source/version and publication preconditions`
-  - `creates durable execution/event/idempotency/outbox state`
-  - `does NOT itself materialize the public projection`
-
-- **Outbox:**
-  - Durable handoff entre el publication command y el processor, creado dentro del flujo transaccional correspondiente.
-
-- **Single-message Processor:**
-  - `processes one eligible outbox message`
-  - `validates current publication blockers/state`
-  - `materializes the public projection only when allowed`
-
-- **Batch Processing:**
-  - `bounded batch processing with controlled concurrency`
-
-- **Recovery / Dead-letter:**
-  - `migration 0028 provides durable recovery linkage (fully physically applied in STAGING and journal reconciled)`
-  - `a recovery handoff references the prior outbox item`
-  - `durable constraints prevent duplicate recovery linkage where defined`
-
-- **Public Exposure Barrier:**
-  - `public exposure barrier = CODE_AVAILABLE / TESTED`
-  - Verificado en STAGING durante J2-A.3: los tres pilotos oficiales no se publican automáticamente y permanecen privados. La auditoría posterior J2-WEB-HYGIENE-A1 determinó que las 17 filas entonces existentes en `jurisprudence_public.published_records` eran fixtures de prueba. El saneamiento controlado removió esas 17 proyecciones y 21 filas `pending` de `publish_projection` con payloads parciales/malformados de batch E2E (`attempts = 0`), asociadas únicamente al fixture sintético `19bdd9bd-6a3b-4a16-b021-0699c790deab`. Se preservaron los estados terminales del outbox, recovery, executions/events y los registros canónicos internos. La proyección pública de STAGING quedó en 0 registros y ningún piloto oficial fue publicado.
-- **Cron Host:**
-  - `protected cron host = CODE_AVAILABLE / TESTED`
-  - `activation/schedule = separate operational concern`
-  - `Authorization: Bearer <JURISPRUDENCE_PUBLICATION_CRON_SECRET>`
-
-- **Feature Switches:**
-  - `CODE_AVAILABLE`, `ENABLED` y `ACTIVATED` representan estados conceptualmente distintos.
-  - La presencia del código no implica que la capacidad esté habilitada o activada.
-  - El comportamiento auditado es fail-closed cuando la configuración requerida no habilita la capacidad.
-  - Production permanece FROZEN; no se afirma `ENABLED` ni `ACTIVATED` en Production.
-
-- **Observability:**
-  - Structured events/logging and correlation identifiers are available on the audited J1-G.7 publication runtime surfaces.
+### Componentes y Responsabilidades
+- **Publication command**:
+  - Valida versión fuente, dossier, autorización vigente y precondiciones de publicación.
+  - Crea durablemente el estado transaccional (`execution`, `event`, `idempotency`, `outbox`).
+  - No escribe por sí mismo en `jurisprudence_public.jurisprudence_published_records`.
+- **Outbox**:
+  - Handoff transaccional durable entre el comando de publicación y el procesador.
+- **Single-message & Batch Processor**:
+  - Procesa registros elegibles del outbox, revalida bloqueos de publicación y materializa o retira la proyección pública únicamente cuando está autorizado.
+- **Recovery / Dead-letter (`0028`)**:
+  - Enlace durable de recuperación sobre elementos fallidos del outbox con restricciones contra duplicidad.
+- **Public Exposure Barrier (`0024`)**:
+  - Barrera final (`CODE_AVAILABLE` / `TESTED`) que garantiza que ningún registro en estado `draft`, `in_review`, `rejected` o sin autorización válida se filtre a `jurisprudence_public.jurisprudence_published_records`.
+- **Protected Cron Host**:
+  - Código disponible y testeado (`Authorization: Bearer <JURISPRUDENCE_PUBLICATION_CRON_SECRET>`); su programación y activación operativa son independientes de la presencia del código (`CODE_AVAILABLE != ENABLED != ACTIVATED`).

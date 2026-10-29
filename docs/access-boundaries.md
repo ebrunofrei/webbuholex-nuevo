@@ -1,34 +1,35 @@
 # Fronteras de acceso de BúhoLex
 
-## Nivel 1 — Público
+Este documento describe las fronteras de acceso entre la superficie pública, el Espacio Virtual Inteligente (`/app`) y el backoffice interno (`/admin`) al `HEAD 5763c5a`.
 
-`loginRequired: false` y `paymentRequired: false`.
+---
 
-Incluye jurisprudencia pública, fuentes oficiales, manuales, legislación, artículos, herramientas públicas, productos y servicios. Estos recursos no deben quedar detrás de autenticación.
+## 1. Nivel Público (`loginRequired: false`, `paymentRequired: false`)
 
-## Nivel 2 — Cuenta gratuita futura
+Disponible públicamente en Production (`https://www.buholex.com`):
+- Portada institucional (`/`), catálogo y fichas de Servicios (`/servicios`, `/servicios/[slug]`), Consulta Profesional (`/consulta-profesional`), Nosotros (`/nosotros`), Contacto (`/contacto`) y Explorar (`/explorar`).
+- Buscador y detalle público de Jurisprudencia (`/jurisprudencia`, `/jurisprudencia/[slug]`, `/api/jurisprudence/search`).
+- Documentos Legales V1.0 (`/privacidad`, `/terminos`, `/cookies` con timestamp congelado `2026-10-28T22:15:28-05:00`) y Libro de Reclamaciones V2 (`/libro-de-reclamaciones`, `POST /api/complaints`).
+- Vistas informativas del espacio inteligente (`/espacio`, `/asistente`).
 
-`loginRequired: true` y `paymentRequired: false`.
+---
 
-La frontera está modelada, pero no implementada. Comprende búsquedas conservadas, colecciones, favoritos, alertas, historial y una futura prueba limitada del Asistente Legal.
+## 2. Nivel Autenticado de Cliente (`/app` y Capacidades de Hermes)
 
-## Nivel 3 — Premium futuro
+- **Autenticación real implementada**:
+  - Soporte provider-neutral con **Supabase Auth** (proveedor elegido para evolución) y **Auth0** (compatibilidad), gestionado mediante `getWorkspaceSession()` y `middleware.ts`.
+- **Análisis Jurisprudencial con Hermes (`POST /api/jurisprudence/interpret`)**:
+  - Operativo en código (`HERMES-PROD-A2` a `A3.1`) desde `/jurisprudencia/[slug]` ("Analizar con Búho").
+  - Exige sesión autenticada (`401 authentication_required` para anónimos), preservación segura de intención (`/jurisprudencia/<slug>?intent=analyze`) y verificación de controles en PostgreSQL (`hermes_control`: elegibilidad/cuota en `subject_entitlements` y `subject_quota_usage`, idempotencia por `Idempotency-Key`, deduplicación en vuelo, lease de concurrencia y techo diario de llamadas).
+- **Espacio Virtual Inteligente (`/app`) — En Desarrollo Activo**:
+  - Protegido en Production (`HTTP 307` hacia `/iniciar-sesion?returnTo=%2Fapp` con `X-Robots-Tag: noindex, nofollow, noarchive`).
+  - Al `HEAD 5763c5a`, las diez rutas funcionales principales del workspace declaradas en `workspaceNavigation` —`Inicio`, `Asistente`, `Proyectos`, `Jurisprudencia asistida`, `Documentos`, `Automatizaciones`, `Biblioteca`, `Productos`, `Servicios` y `Cuenta`— renderizan `WorkspacePlaceholder`. El árbol `/app` contiene además rutas especiales de compatibilidad/guard que no son `WorkspacePlaceholder`.
+  - El circuito completo de **Hermes V1** dentro de `/app` (`usuario autenticado → Hermes → conversación → adjuntos/documentos → análisis → consumo medido → créditos/saldo → pago o recarga → nueva utilización`) constituye el frente prioritario pendiente de completar.
 
-`loginRequired: true` y `paymentRequired: true`.
+---
 
-La frontera está modelada, pero no implementada. Comprende análisis y comparación jurisprudencial, evaluación de aplicabilidad, documentos, proyectos, automatizaciones, exportaciones, productos adquiridos y servicios contratados.
+## 3. Nivel Operador Interno (`/admin`)
 
-No existen autenticación, autorización, cuotas o cobros reales en esta fase.
-
-## Separación de rutas de Fase 10.C
-
-- `/espacio` es una presentación pública y explicativa; no es el workspace privado.
-- `/iniciar-sesion` es una ruta anónima preparatoria con cabecera mínima.
-- `/app` es el inicio del workspace real y requiere `authenticated`.
-- El estado vigente es `not_configured`, por lo que `/app` y todas sus subrutas redirigen sin renderizar contenido privado.
-
-Los shells público, anónimo y privado usan configuraciones de navegación independientes. El correo corporativo se obtiene únicamente de `siteConfig.contact.email`.
-
-## Servicios y contacto en Fase 10.D
-
-Las fichas de servicios y los canales corporativos son públicos. Una solicitud de evaluación no crea cuenta, expediente, pago ni almacenamiento. Las capacidades personales y cognitivas avanzadas continúan detrás de la frontera futura de autenticación.
+- Exclusivo para operadores internos autorizados en PostgreSQL (`schema authorization`).
+- Protegido en `app/admin/layout.tsx` mediante sesión autenticada **más** `resolveAdminOperatorEligibility`.
+- Nunca se confunde la sesión autenticada de un cliente de `/app` con la autorización de un operador interno de `/admin`.

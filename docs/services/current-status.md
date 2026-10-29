@@ -1,20 +1,17 @@
-# Estado Actual de Servicios (Handoff)
+# Estado Actual de Servicios y Dirección de Verticales (`HEAD 5763c5a`)
 
-## Resumen Ejecutivo
-- **SERVICES_STATUS**: CLOSED / CODE READY / NOT YET DEPLOYED
-- **SERVICES_NEXT**: NO IMPLEMENTATION
+## 1. Resumen Ejecutivo del Catálogo Público de Servicios
+- **SERVICES_STATUS**: `DEPLOYED IN PRODUCTION (PUBLIC CATALOG)`
+- **Dominio canónico**: `https://www.buholex.com/servicios` y `https://www.buholex.com/servicios/[slug]`
+- **Indexación (`SEO-2A`, `591176d`)**: `/servicios` y todas las fichas activas (`/servicios/[slug]`) están incluidas en `app/sitemap.ts` y abiertas a rastreo en `robots.txt`.
 
-La vertical de Servicios no debe reabrirse salvo para: corrección funcional, actualización de contenido, trabajo frontend expresamente autorizado, o preparación final de release.
+---
 
-## 1. Trazabilidad
-- **SERVICES_CANONICAL_COMMIT**: `be1a726a64a4cb36a96b089cb8fda82d23962df5`
-- **SERVICES_CHANGED_AFTER_CANONICAL**: NO
-
-## 2. Mapa Exacto de Archivos
-- **Rutas (Exclusivo de Servicios)**:
+## 2. Mapa de Archivos y Fuente de Verdad
+- **Rutas**:
   - `app/servicios/page.tsx`
   - `app/servicios/[slug]/page.tsx`
-- **Componentes (Exclusivo de Servicios)**:
+- **Componentes**:
   - `components/services/service-catalog.tsx`
   - `components/services/service-detail.tsx`
   - `components/services/services-experience.tsx`
@@ -22,56 +19,82 @@ La vertical de Servicios no debe reabrirse salvo para: corrección funcional, ac
 - **Datos (Fuente de verdad canónica)**:
   - `data/services.ts`
 - **Imágenes**:
-  - `public/services/details/*.webp` (24 imágenes comprobadas físicamente)
+  - `public/services/details/*.webp` (24 imágenes verificadas físicamente)
 
-## 3. Rutas
-- `/servicios`: Catálogo general implementado en código.
-- `/servicios/[slug]`: Detalle por servicio implementado en código, con metadata de página.
-- Manejo de rutas inexistentes (404/notFound) incorporado.
-- **Production activation**: NO; la vertical todavía no ha sido desplegada dentro del release público objetivo.
+---
 
-## 4. Fuente de Verdad
-- **SERVICES_SOURCE_OF_TRUTH**: `data/services.ts` sigue siendo la fuente exclusiva de datos.
+## 3. Contrato Comercial y Desacoplamiento de Payments
+Verificado en `data/services.ts`:
+- **Modo de precio**: mayoritariamente `quote_required`
+- **Requiere evaluación previa**: `true`
+- **Pago inmediato (`allowsImmediatePayment`)**: `false` en todos los registros
+- **CTAs activos**:
+  - `/consulta-profesional?service=${service.slug}`
+  - Enlace a WhatsApp corporativo (`buildServiceWhatsAppUrl(service.title)`)
+- **Dependencia de Payments**: `DECLARATIVE_ONLY` (no invoca APIs de pagos, no ejecuta Culqi ni crea órdenes o sesiones de checkout).
 
-## 5. Contrato Comercial
-Físicamente verificado en `data/services.ts`:
-- **SERVICES_PAYMENT_MODE**: Mayoritariamente `quote_required`
-- **SERVICES_REQUIRES_EVALUATION**: `true` (en la mayoría de los casos declarados)
-- **SERVICES_IMMEDIATE_PAYMENT**: `false` (comprobado en todos los registros)
+---
 
-## 6. Integración con Payments
-- **SERVICES_PAYMENTS_DEPENDENCY**: DECLARATIVE_ONLY.
+## 4. Servicios en la Navegación Privada (`/app`)
+Conforme a la dirección funcional preliminar aprobada para el **Espacio Virtual Inteligente (`/app`)**:
+- **Servicios no necesita permanecer como ítem de navegación privada principal** dentro de `/app`.
+- **Hermes** podrá derivar contextualmente al usuario hacia servicios profesionales de BúhoLex cuando el análisis, caso o proyecto lo requiera.
 
-Servicios contiene metadatos comerciales declarativos en `data/services.ts`, como `pricingMode`, `requiresEvaluation` y `allowsImmediatePayment`, pero dichos campos NO activan ningún runtime de Payments.
+---
 
-Servicios:
-- NO importa el runtime de Payments.
-- NO llama APIs de Payments.
-- NO ejecuta Culqi.
-- NO crea `PaymentOrder`.
-- NO crea `PaymentQuote`.
-- NO inicia checkout sessions.
-- NO depende de Supabase para renderizar el catálogo o sus fichas públicas.
+## 5. Reencuadre de `DEMAND-1`: Capacidades y Mercados Impulsados por Hermes
 
-## 7. CTAs Actuales
-Físicamente verificados en `components/services/service-detail.tsx`:
-- **SERVICES_CTA_1**: `/consulta-profesional?service=${service.slug}`
-- **SERVICES_CTA_2**: Enlace a WhatsApp (generado por `buildServiceWhatsAppUrl(service.title)`)
+Cualquier referencia previa a `DEMAND-1` como una iniciativa exclusivamente de investigación SEO queda superada.
 
-## 8. Auth / Acceso
-- **PUBLIC_ROUTE**: YES
-- **AUTH0_REQUIRED**: NO
-- **SESSION_REQUIRED**: NO
-- **PREVIEW_ONLY**: NO
+**`DEMAND-1` se define principalmente como la identificación de servicios, mercados y capacidades profesionales que Hermes pueda**:
+- **crear**;
+- **potenciar**;
+- **automatizar**;
+- **escalar**.
 
-## 9. Build State
-Validación sin errores:
-- `pnpm typecheck`: OK
-- `pnpm build`: OK
-- `pnpm test`: OK
-- `git diff --check`: Limpio (archivos trackeados).
+No debe interpretarse actualmente como mandato para fabricar decenas de páginas SEO estáticas.
 
-## 10. Production Status
-- **SERVICES_CODE_READY**: YES
-- **SERVICES_IN_PRODUCTION**: NO
-- **SERVICES_RELEASE_STRATEGY**: JOINT_PUBLIC_RELEASE (Se desplegará junto con Jurisprudencia y las páginas legales).
+### Verticales Preliminares Identificados (`DIRECCIÓN DE PRODUCTO` — No Implementados aún en Runtime)
+- jurídico avanzado;
+- jurisprudencia;
+- contratación pública;
+- derecho administrativo;
+- auditoría inteligente;
+- copiloto pericial;
+- automatización jurídica;
+- contabilidad inteligente;
+- finanzas empresariales;
+- finanzas patrimoniales;
+- ciberseguridad;
+- delitos informáticos;
+- forensia digital;
+- compliance;
+- automatizaciones B2B;
+- agentes profesionales;
+- activos digitales;
+- mercado de tokens.
+
+---
+
+## 6. Distinción Conceptual: Mercado Externo de Tokens / Activos Digitales
+
+- **BúhoLex NO ha decidido emitir un token propio, ni tokenizar BúhoLex o LitisBot.**
+- La oportunidad de negocio identificada en el vertical de activos digitales y mercado de tokens consiste en **explotar profesionalmente el mercado EXTERNO** de:
+  - tokens;
+  - criptoactivos;
+  - activos digitales;
+  - activos tokenizados.
+- **Servicios potenciales futuros sobre dicho mercado externo**:
+  - due diligence;
+  - tokenomics;
+  - compliance PSAV;
+  - AML/KYC;
+  - fiscalidad;
+  - fraude cripto;
+  - forensia blockchain;
+  - seguridad de wallets;
+  - smart contracts;
+  - tokenización de activos;
+  - gobernanza;
+  - controversias.
+- Esta línea de servicios profesionales futuros es **conceptualmente independiente** del sistema interno de **créditos de consumo** de Hermes en el Espacio Virtual Inteligente.

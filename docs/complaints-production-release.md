@@ -1,41 +1,58 @@
-# Complaints Production Release Checklist
+# Libro de Reclamaciones y Documentos Legales (`L1`) — Estado en Production y Runbook
 
-## A. OUT-OF-BAND PRODUCTION ENVIRONMENT PROVISIONING
-Esta operación debe ocurrir ANTES de ejecutar cualquier script de migración. Es un procedimiento administrativo, manual o a través de infraestructura como código (IaC), que configura el target productivo inicial.
+Este documento registra el estado canónico cerrado del carril **L1 Legal / Privacy / Complaints** al `HEAD 5763c5a` (`C:\Projects\Buholex-rev\WebBuholex`) y conserva el checklist operativo de migración y verificación en Production.
 
-- [ ] Crear la base de datos productiva.
-- [ ] Configurar passwords de complaints_api_login y complaints_worker_login out-of-band.
+---
 
-## B. PRODUCTION MIGRATION RUNNER
-El migrator soporta dos flujos estrictos:
-1. **First Production Migration**: Para bases de datos productivas vírgenes (una DB se considera virgin solamente cuando `complaints_private` NO existe, el journal físico `drizzle.__drizzle_migrations` NO existe, y ninguno de los cuatro roles/logins Complaints existe; cualquier rastro parcial => fail closed), el wrapper aplica las migraciones y, si es exitoso, crea el `environment_marker` validando tu identidad.
-2. **Subsequent Production Migrations**: Para instalaciones existentes, el wrapper exige de manera estricta que el `environment_marker` pre-exista y apunte a `production` antes de aplicar cualquier migración estructural.
+## 1. Estado Canónico en Production (`HEAD 5763c5a`)
 
-- [ ] configurar secrets.
-- [ ] configurar URLs (DATABASE_MIGRATION_URL).
-- [ ] configurar production target (COMPLAINTS_PRODUCTION_PROJECT_REF, COMPLAINTS_PRODUCTION_DATABASE, COMPLAINTS_PRODUCTION_ALLOWED_HOST).
-- [ ] configurar confirmación estricta (COMPLAINTS_PRODUCTION_CONFIRM=I_AM_SURE_I_WANT_TO_MIGRATE_PRODUCTION).
-- [ ] ejecutar pnpm run db:migrate:production.
-- [ ] si es *First Deploy*, el runner insertará el marker post-migración para amarrar la identidad.
-- [ ] si es *Subsequent Deploy*, el runner verificará la identidad pre-existente en el marker antes de iniciar.
+- **L1 LEGAL / PRIVACY / COMPLAINTS**: `CLOSED` (`85ccd1a`)
+- **LEGAL DOCUMENTS V1.0**: `PUBLISHED` (`5763c5a`)
+- **LEGAL DATES GATE**: `CLOSED` (`5763c5a`)
+- **VERCEL PRODUCTION DEPLOYMENT & PUBLIC SMOKE**: `PASS` (`https://www.buholex.com`)
 
-## C. Verificacin
-- [ ] roles (complaints_api_runtime, complaints_outbox_worker, etc.).
-- [ ] memberships.
-- [ ] ACL.
-- [ ] PUBLIC sin acceso indebido.
-- [ ] worker isolation garantizado.
-- [ ] contracts verificados (environment marker intacto).
+### 1.1 Documentos Legales V1.0 Publicados (`lib/legal/legal-documents.ts`)
+Están publicados y verificados en Production:
+1. **Política de Privacidad V1.0** (`/privacidad`)
+2. **Términos y Condiciones V1.0** (`/terminos`)
+3. **Aviso de Cookies V1.0** (`/cookies`)
 
-## D. Smoke
-- [ ] pipeline real (API request test).
-- [ ] transaccin controlada.
-- [ ] sentinel rollback.
-- [ ] cero residuos en DB de prueba.
-- [ ] sequence state restored.
+- **Timestamp oficial congelado**:
+  - `publishedAt`: `"2026-10-28T22:15:28-05:00"`
+  - `effectiveAt`: `"2026-10-28T22:15:28-05:00"`
+- **Invariante obligatorio**: no modificar estas fechas ni sustituirlas por fechas dinámicas.
 
-## E. Release gate
-- [ ] merge a main.
-- [ ] push.
-- [ ] deploy.
-- [ ] post-deploy HTTP smoke.
+### 1.2 Estado Real Actual del Libro de Reclamaciones (`/libro-de-reclamaciones` y `POST /api/complaints`)
+Las decisiones técnicas y normativas implementadas y verificadas al `HEAD 5763c5a` incluyen:
+- **Payload V2** (`schemaVersion: 2`) con preservación de lectura y compatibilidad para el **histórico V1** (`database/mappers/complaints.ts`);
+- **`truthfulnessConfirmed` obligatorio** (`z.literal(true)` en `declarations.truthfulnessConfirmed`);
+- **Privacidad presentada informativamente**: se informa el tratamiento de datos conforme a la Política de Privacidad V1.0 sin exigir un consentimiento ficticio que condicione el derecho legal a reclamar;
+- **Versiones legales server-authoritative**: el servidor inyecta `legalContext` desde `LEGAL_DOCUMENTS.privacy` (`version`, `publishedAt`, `effectiveAt`, `canonicalPath`), nunca desde el cliente;
+- **`legalContext` protegido dentro del snapshot**: incluido dentro del `payloadSnapshot` canónico y cubierto por `payloadHash` (SHA-256);
+- **`submittedAt` server-authoritative**: calculado en servidor con reloj inyectado y zona horaria `America/Lima`;
+- **Calendario nacional actualizado**: cálculo de plazo legal de 15 días hábiles (`lib/complaints/complaint-deadline.ts`, `lib/complaints/complaint-holidays.ts`) considerando feriados nacionales actualizados;
+- **Receipt HTML descargable e imprimible**: constancia generada server-side desde el snapshot (`lib/complaints/complaint-receipt.ts`) con descarga/impresión inmediata para el consumidor;
+- **Idempotencia segura**: deduplicación mediante `idempotencyKeyHash` (HMAC versionado); **no se utiliza la `idempotencyKey` como credencial de acceso** (el token privado `privateToken` y su `privateTokenHash` están completamente separados y no se re-emiten en replays `already_exists`);
+- **Minimización estricta de metadatos**: **no se captura IP ni User-Agent** en la persistencia del reclamo;
+- **Estado del envío de correo electrónico**: **NO implementado físicamente todavía**. El campo `emailDeliveryRequested` registra la preferencia declarativa en el snapshot/recibo, pero no existe envío transaccional de correo en el runtime actual.
+
+---
+
+## 2. Estado Operativo Verificado vs. Runbook de Aprovisionamiento de Base de Datos Productiva
+
+### A. Estado Actual Verificado (`CURRENT VERIFIED STATE`)
+- Production se encuentra operativo (`https://www.buholex.com`) y la superficie del Libro de Reclamaciones (`/libro-de-reclamaciones`, `POST /api/complaints`) ha sido desplegada y verificada.
+- Esta actualización documental no verificó de manera independiente cada acción administrativa histórica out-of-band de aprovisionamiento inicial; por ello, el procedimiento siguiente se documenta como runbook operativo sin marcas de completitud histórica sobre pasos administrativos externos.
+
+### B. Runbook para el Aprovisionamiento de una Base de Datos Productiva Nueva o Reconstruida
+El procedimiento requerido para aprovisionar o reconstruir una base de datos productiva incluye:
+- Crear/configurar la base de datos productiva PostgreSQL.
+- Configurar las contraseñas de `complaints_api_login` y `complaints_worker_login` out-of-band.
+- Configurar los secretos requeridos y `DATABASE_MIGRATION_URL`.
+- Configurar los identificadores del target productivo (`COMPLAINTS_PRODUCTION_PROJECT_REF`, `COMPLAINTS_PRODUCTION_DATABASE`, `COMPLAINTS_PRODUCTION_ALLOWED_HOST`).
+- Configurar la confirmación estricta de migración (`COMPLAINTS_PRODUCTION_CONFIRM=I_AM_SURE_I_WANT_TO_MIGRATE_PRODUCTION`).
+- Ejecutar `pnpm run db:migrate:production`:
+  1. **First Production Migration**: para bases de datos productivas vírgenes (cuando `complaints_private` NO existe, el journal físico `drizzle.__drizzle_migrations` NO existe y ninguno de los roles/logins Complaints existe; cualquier rastro parcial falla cerrado), aplica las migraciones y crea el `environment_marker` validando la identidad.
+  2. **Subsequent Production Migrations**: para instalaciones existentes, exige estrictamente que el `environment_marker` pre-exista y apunte a `production` antes de aplicar cualquier migración estructural.
+- Verificar roles (`complaints_api_runtime`, `complaints_outbox_worker`, `complaints_admin_runtime`, `complaints_admin_read_runtime`, `complaints_admin_detail_read_runtime`), memberships, ACL, revocación de `PUBLIC`, aislamiento de workers y `environment_marker`.
+- Realizar la verificación smoke controlada (pipeline real, transacción controlada, recibo HTML y smoke HTTP post-deploy en `https://www.buholex.com/libro-de-reclamaciones`).
