@@ -148,6 +148,10 @@ export const analysisOperations = hermesControlSchema.table(
       table.subjectId,
       table.idempotencyKey
     ),
+    unique("analysis_operations_id_subject_id_uniq").on(
+      table.id,
+      table.subjectId
+    ),
     uniqueIndex("analysis_operations_active_doc_idx")
       .on(table.subjectId, table.recordId, table.recordVersion)
       .where(sql`${table.status} IN ('reserved', 'provider_dispatch_started')`),

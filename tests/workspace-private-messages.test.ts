@@ -989,6 +989,7 @@ describe("EVII-01B.1: Workspace Private Messages Structural Persistence & Encryp
         "nonce",
         "ciphertext",
         "auth_tag",
+        "operation_id",
         "created_at",
         "updated_at",
       ]);
@@ -998,7 +999,7 @@ describe("EVII-01B.1: Workspace Private Messages Structural Persistence & Encryp
       const config = getTableConfig(workspaceMessages);
 
       const fks = config.foreignKeys;
-      expect(fks.length).toBe(2);
+      expect(fks.length).toBe(3);
 
       const compositeFk = requireDefined(
         fks.find((fk) => fk.getName() === "messages_conversation_subject_fk"),

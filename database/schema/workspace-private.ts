@@ -6,13 +6,14 @@ import {
   integer,
   timestamp,
   unique,
+  uniqueIndex,
   index,
   foreignKey,
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { subjectIdentities } from "./hermes-control";
+import { subjectIdentities, analysisOperations } from "./hermes-control";
 
 export const workspacePrivateSchema = pgSchema("workspace_private");
 
@@ -297,6 +298,7 @@ export const workspaceMessages = workspacePrivateSchema.table(
     nonce: varchar("nonce", { length: 64 }).notNull(),
     ciphertext: text("ciphertext").notNull(),
     authTag: varchar("auth_tag", { length: 64 }).notNull(),
+    operationId: uuid("operation_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -316,6 +318,16 @@ export const workspaceMessages = workspacePrivateSchema.table(
       foreignColumns: [
         workspaceConversations.id,
         workspaceConversations.subjectId,
+      ],
+    })
+      .onDelete("restrict")
+      .onUpdate("no action"),
+    foreignKey({
+      name: "messages_operation_subject_fk",
+      columns: [table.operationId, table.subjectId],
+      foreignColumns: [
+        analysisOperations.id,
+        analysisOperations.subjectId,
       ],
     })
       .onDelete("restrict")
@@ -350,6 +362,13 @@ export const workspaceMessages = workspacePrivateSchema.table(
       table.lifecycleStatus,
       table.createdAt
     ),
+    index("messages_operation_subject_idx").on(
+      table.operationId,
+      table.subjectId
+    ),
+    uniqueIndex("messages_operation_role_uniq")
+      .on(table.operationId, table.messageRole)
+      .where(sql`${table.operationId} IS NOT NULL`),
   ]
 );
 
@@ -361,6 +380,7 @@ export interface WorkspaceMessageIdentityContract {
   readonly subjectId: string;
   readonly conversationId: string;
   readonly turnSequence: number;
+  readonly operationId?: string | null | undefined;
 }
 
 export const workspaceMessageIdentitySchema = z.object({
@@ -368,6 +388,7 @@ export const workspaceMessageIdentitySchema = z.object({
   subjectId: z.string().uuid(),
   conversationId: z.string().uuid(),
   turnSequence: z.number().int().positive(),
+  operationId: z.string().uuid().nullable().optional(),
 });
 
 export function parseWorkspaceMessageIdentity(
@@ -386,6 +407,104 @@ export function isValidWorkspaceMessageIdentity(
   input: unknown
 ): input is WorkspaceMessageIdentityContract {
   return workspaceMessageIdentitySchema.safeParse(input).success;
+}
+
+/**
+ * Closed operational binding contracts for workspace messages (EVII-01B.2):
+ * - Unlinked: message has no associated hermes_control operation (operationId: null).
+ * - Linked: message is strictly bound to an operation owned by the same subject.
+ */
+export interface WorkspaceMessageUnlinkedBinding {
+  readonly hasOperation: false;
+  readonly operationId: null;
+}
+
+export interface WorkspaceMessageLinkedBinding {
+  readonly hasOperation: true;
+  readonly operationId: string;
+  readonly subjectId: string;
+  readonly messageRole: WorkspaceMessageRole;
+}
+
+export type WorkspaceMessageOperationalBinding =
+  | WorkspaceMessageUnlinkedBinding
+  | WorkspaceMessageLinkedBinding;
+
+export const workspaceMessageOperationalBindingSchema = z.discriminatedUnion(
+  "hasOperation",
+  [
+    z.object({
+      hasOperation: z.literal(false),
+      operationId: z.null(),
+    }),
+    z.object({
+      hasOperation: z.literal(true),
+      operationId: z.string().uuid(),
+      subjectId: z.string().uuid(),
+      messageRole: z.enum(WORKSPACE_MESSAGE_ROLES),
+    }),
+  ]
+);
+
+export function isWorkspaceMessageOperationalBinding(
+  value: unknown
+): value is WorkspaceMessageOperationalBinding {
+  return workspaceMessageOperationalBindingSchema.safeParse(value).success;
+}
+
+export function parseWorkspaceMessageOperationalBinding(
+  input: unknown
+): WorkspaceMessageOperationalBinding {
+  const result = workspaceMessageOperationalBindingSchema.safeParse(input);
+  if (!result.success) {
+    throw new Error(
+      `Invalid workspace message operational binding: ${result.error.message}`
+    );
+  }
+  return result.data;
+}
+
+/**
+ * Validates consistent operational binding between message and operation:
+ * 1. If operationId is null -> must be unlinked.
+ * 2. If operationId is set -> must match operation.id and message.subjectId must match operation.subjectId.
+ */
+export function validateMessageOperationBinding(input: {
+  readonly messageSubjectId: string;
+  readonly operationId: string | null;
+  readonly operation: {
+    readonly id: string;
+    readonly subjectId: string;
+  } | null;
+}): { readonly isBound: boolean; readonly operationId: string | null } {
+  if (input.operationId === null) {
+    if (input.operation !== null) {
+      throw new Error(
+        "Invalid message operational binding: operation object provided for null operationId"
+      );
+    }
+    return { isBound: false, operationId: null };
+  }
+
+  if (input.operation === null) {
+    throw new Error(
+      "Invalid message operational binding: missing operation object for non-null operationId"
+    );
+  }
+
+  if (input.operation.id !== input.operationId) {
+    throw new Error(
+      `Invalid message operational binding: operationId mismatch (expected ${input.operationId}, got ${input.operation.id})`
+    );
+  }
+
+  if (input.operation.subjectId !== input.messageSubjectId) {
+    throw new Error(
+      `Cross-user operational binding prohibited: operation subject (${input.operation.subjectId}) does not match message subject (${input.messageSubjectId})`
+    );
+  }
+
+  return { isBound: true, operationId: input.operationId };
 }
 
 export const workspaceMessageRoleSchema = z.enum(WORKSPACE_MESSAGE_ROLES);
