@@ -415,3 +415,27 @@ export function readHermesControlDatabaseConfig(
     prepare: false,
   };
 }
+
+export type WorkspacePrivateDatabaseRuntimeConfig = DatabaseRuntimeConfig;
+
+export function readWorkspacePrivateDatabaseConfig(
+  source: Readonly<Record<string, string | undefined>> = process.env
+): WorkspacePrivateDatabaseRuntimeConfig {
+  const url = source.DATABASE_WORKSPACE_PRIVATE_URL;
+  if (!url) {
+    throw new Error("workspace_private_database_configuration_missing");
+  }
+
+  const result = pgUrlSchema.safeParse(url);
+  if (!result.success) {
+    throw new Error("workspace_private_database_configuration_invalid");
+  }
+
+  return {
+    url: result.data,
+    maxConnections: 1,
+    idleTimeoutSeconds: 20,
+    connectTimeoutSeconds: 5,
+    prepare: false,
+  };
+}

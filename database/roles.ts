@@ -207,3 +207,40 @@ export async function withHermesControlRole<T>(
     return await callback(tx);
   });
 }
+
+export type WorkspacePrivateTransaction = PgTransaction<
+  PostgresJsQueryResultHKT,
+  typeof schema,
+  ExtractTablesWithRelations<typeof schema>
+>;
+
+export interface WorkspacePrivateRoleTransactionScope {
+  execute(query: unknown): Promise<unknown>;
+}
+
+export interface WorkspacePrivateRoleDatabaseScope<
+  TTx extends WorkspacePrivateRoleTransactionScope = WorkspacePrivateTransaction,
+> {
+  transaction<T>(transaction: (tx: TTx) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Executes a transaction under the least-privilege workspace_private_runtime role.
+ *
+ * Invariant: Caller connection role must be authorized to SET LOCAL ROLE
+ * workspace_private_runtime (e.g. workspace_private_login or an authorized
+ * administrative role). Fails closed before executing callback if role switch fails.
+ */
+export async function withWorkspacePrivateRole<
+  T,
+  TTx extends WorkspacePrivateRoleTransactionScope = WorkspacePrivateTransaction,
+>(
+  db: WorkspacePrivateRoleDatabaseScope<TTx>,
+  callback: (tx: TTx) => Promise<T>
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
+    await tx.execute(sql`SET LOCAL ROLE workspace_private_runtime`);
+    return await callback(tx);
+  });
+}

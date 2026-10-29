@@ -33,6 +33,8 @@ import {
   readJurisprudenceInterpretationReadDatabaseConfig,
   HermesControlDatabaseRuntimeConfig,
   readHermesControlDatabaseConfig,
+  WorkspacePrivateDatabaseRuntimeConfig,
+  readWorkspacePrivateDatabaseConfig,
 } from "./config";
 
 export interface DatabaseClientBundle {
@@ -395,5 +397,34 @@ export function getHermesControlDatabase(
   }
   const created = createHermesControlDatabaseClient(resolvedConfig);
   hermesControlClientCache.set(resolvedConfig.url, created);
+  return created.db;
+}
+
+const workspacePrivateClientCache = new Map<string, DatabaseClientBundle>();
+
+export function createWorkspacePrivateDatabaseClient(
+  config: WorkspacePrivateDatabaseRuntimeConfig
+): DatabaseClientBundle {
+  const sql = postgres(config.url, {
+    max: config.maxConnections,
+    idle_timeout: config.idleTimeoutSeconds,
+    connect_timeout: config.connectTimeoutSeconds,
+    prepare: config.prepare,
+    ssl: "require",
+  });
+  const db = drizzle(sql, { schema });
+  return { sql, db };
+}
+
+export function getWorkspacePrivateDatabase(
+  config?: WorkspacePrivateDatabaseRuntimeConfig
+): PostgresJsDatabase<typeof schema> {
+  const resolvedConfig = config ?? readWorkspacePrivateDatabaseConfig();
+  const cached = workspacePrivateClientCache.get(resolvedConfig.url);
+  if (cached) {
+    return cached.db;
+  }
+  const created = createWorkspacePrivateDatabaseClient(resolvedConfig);
+  workspacePrivateClientCache.set(resolvedConfig.url, created);
   return created.db;
 }

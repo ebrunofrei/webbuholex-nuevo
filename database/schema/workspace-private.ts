@@ -1,0 +1,373 @@
+import {
+  pgSchema,
+  uuid,
+  varchar,
+  integer,
+  timestamp,
+  unique,
+  index,
+  foreignKey,
+  check,
+} from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { subjectIdentities } from "./hermes-control";
+
+export const workspacePrivateSchema = pgSchema("workspace_private");
+
+export const WORKSPACE_LIFECYCLE_STATUSES = [
+  "active",
+  "archived",
+  "deleted",
+] as const;
+
+export type WorkspaceLifecycleStatus =
+  (typeof WORKSPACE_LIFECYCLE_STATUSES)[number];
+
+export function isWorkspaceLifecycleStatus(
+  value: unknown
+): value is WorkspaceLifecycleStatus {
+  return value === "active" || value === "archived" || value === "deleted";
+}
+
+export const WORKSPACE_CONVERSATION_SCOPE_KINDS = [
+  "general",
+  "project",
+] as const;
+
+export type WorkspaceConversationScopeKind =
+  (typeof WORKSPACE_CONVERSATION_SCOPE_KINDS)[number];
+
+export function isWorkspaceConversationScopeKind(
+  value: unknown
+): value is WorkspaceConversationScopeKind {
+  return value === "general" || value === "project";
+}
+
+/**
+ * Discriminated union enforcing the structural invariant between conversation
+ * scope_kind and project_id:
+ * - 'general' conversations must have projectId = null
+ * - 'project' conversations must have a non-empty projectId string
+ */
+export type WorkspaceConversationScopeContract =
+  | {
+      readonly scopeKind: "general";
+      readonly projectId: null;
+    }
+  | {
+      readonly scopeKind: "project";
+      readonly projectId: string;
+    };
+
+export function isValidWorkspaceConversationScope(input: {
+  readonly scopeKind: WorkspaceConversationScopeKind;
+  readonly projectId: string | null;
+}): input is WorkspaceConversationScopeContract {
+  if (input.scopeKind === "general") {
+    return input.projectId === null;
+  }
+  if (input.scopeKind === "project") {
+    return typeof input.projectId === "string" && input.projectId.trim().length > 0;
+  }
+  return false;
+}
+
+export function assertValidWorkspaceConversationScope(input: {
+  readonly scopeKind: WorkspaceConversationScopeKind;
+  readonly projectId: string | null;
+}): asserts input is WorkspaceConversationScopeContract {
+  if (!isValidWorkspaceConversationScope(input)) {
+    throw new Error(
+      `Invalid workspace conversation scope combination: scope_kind=${input.scopeKind}, project_id=${String(input.projectId)}`
+    );
+  }
+}
+
+/**
+ * Workspace Projects: User-owned private containers in workspace_private.
+ *
+ * Ownership anchor:
+ * - subject_id references hermes_control.subject_identities(id) ON DELETE RESTRICT.
+ * - UNIQUE(id, subject_id) enables composite foreign keys from child entities
+ *   (such as conversations) so PostgreSQL physically rejects cross-subject links.
+ *
+ * Note on confidential fields:
+ * - Encrypted project metadata and document links are deferred to the authorized
+ *   encryption/document phase (EVII-01B / EVII-02) so EVII-01A introduces zero
+ *   unencrypted confidential columns or partially functional tables.
+ */
+export const workspaceProjects = workspacePrivateSchema.table(
+  "projects",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    lifecycleStatus: varchar("lifecycle_status", {
+      length: 16,
+      enum: WORKSPACE_LIFECYCLE_STATUSES,
+    })
+      .notNull()
+      .default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("projects_id_subject_id_uniq").on(table.id, table.subjectId),
+    check(
+      "projects_lifecycle_status_check",
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+    ),
+    index("projects_subject_lifecycle_updated_idx").on(
+      table.subjectId,
+      table.lifecycleStatus,
+      table.updatedAt
+    ),
+  ]
+);
+
+/**
+ * Workspace Conversations: User-owned conversational threads in workspace_private.
+ *
+ * Invariants enforced at the PostgreSQL constraint layer:
+ * 1. Ownership anchor: subject_id -> hermes_control.subject_identities(id) ON DELETE RESTRICT.
+ * 2. Composite identity: UNIQUE(id, subject_id) to anchor future child entities
+ *    (messages, conversation_document_links) with same-subject composite FKs.
+ * 3. Scope separation:
+ *    - scope_kind = 'general' requires project_id IS NULL.
+ *    - scope_kind = 'project' requires project_id IS NOT NULL.
+ * 4. Cross-subject isolation:
+ *    - FOREIGN KEY (project_id, subject_id) REFERENCES workspace_private.projects(id, subject_id)
+ *      prevents associating a conversation owned by subject A with a project owned by subject B.
+ */
+export const workspaceConversations = workspacePrivateSchema.table(
+  "conversations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    scopeKind: varchar("scope_kind", {
+      length: 16,
+      enum: WORKSPACE_CONVERSATION_SCOPE_KINDS,
+    }).notNull(),
+    projectId: uuid("project_id"),
+    lastTurnSequence: integer("last_turn_sequence").notNull().default(0),
+    lifecycleStatus: varchar("lifecycle_status", {
+      length: 16,
+      enum: WORKSPACE_LIFECYCLE_STATUSES,
+    })
+      .notNull()
+      .default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("conversations_id_subject_id_uniq").on(table.id, table.subjectId),
+    foreignKey({
+      name: "conversations_project_subject_fk",
+      columns: [table.projectId, table.subjectId],
+      foreignColumns: [workspaceProjects.id, workspaceProjects.subjectId],
+    })
+      .onDelete("restrict")
+      .onUpdate("no action"),
+    check(
+      "conversations_scope_kind_check",
+      sql`${table.scopeKind} IN ('general', 'project')`
+    ),
+    check(
+      "conversations_scope_project_check",
+      sql`(${table.scopeKind} = 'general' AND ${table.projectId} IS NULL) OR (${table.scopeKind} = 'project' AND ${table.projectId} IS NOT NULL)`
+    ),
+    check(
+      "conversations_last_turn_sequence_check",
+      sql`${table.lastTurnSequence} >= 0`
+    ),
+    check(
+      "conversations_lifecycle_status_check",
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+    ),
+    index("conversations_subject_scope_updated_idx").on(
+      table.subjectId,
+      table.scopeKind,
+      table.lifecycleStatus,
+      table.updatedAt
+    ),
+    index("conversations_project_subject_idx").on(
+      table.projectId,
+      table.subjectId
+    ),
+  ]
+);
+
+/**
+ * Structural TX1 Insertion Order Contract (EVII-01A Mandatory Correction):
+ *
+ * When a child entity in workspace_private (such as future workspace_private.messages)
+ * declares an immediate composite foreign key:
+ *   FOREIGN KEY (operation_id, subject_id)
+ *   REFERENCES hermes_control.analysis_operations(id, subject_id)
+ *   ON DELETE RESTRICT
+ *
+ * PostgreSQL evaluates immediate foreign keys at each INSERT statement.
+ * Therefore, inserting the referencing message BEFORE inserting the parent
+ * analysis_operations row would violate the FK constraint (SQLSTATE 23503).
+ *
+ * Note on deferred FK activation:
+ * - Physical creation of workspace_private.messages and the composite UNIQUE(id, subject_id)
+ *   extension on hermes_control.analysis_operations is deferred until the conversational
+ *   and AES-256-GCM encryption phase (EVII-01B / EVII-02), preserving 100% of current
+ *   hermes_control jurisprudence runtime contracts in EVII-01A.
+ * - Any future TX1 implementation MUST follow WORKSPACE_TX1_EXECUTION_STEPS in exact order.
+ */
+export const WORKSPACE_TX1_EXECUTION_STEPS = [
+  "generate_server_side_ids",
+  "insert_operation_first",
+  "insert_referencing_record_second",
+  "reserve_capacity_in_transaction",
+  "commit_transaction",
+] as const;
+
+export type WorkspaceTx1ExecutionStep =
+  (typeof WORKSPACE_TX1_EXECUTION_STEPS)[number];
+
+export interface WorkspaceTx1GeneratedIds {
+  readonly subjectId: string;
+  readonly conversationId: string;
+  readonly operationId: string;
+  readonly referencingRecordId: string;
+}
+
+export interface WorkspaceTx1InsertedOperation {
+  readonly operationId: string;
+  readonly subjectId: string;
+}
+
+export interface WorkspaceTx1InsertedReferencingRecord {
+  readonly recordId: string;
+  readonly operationId: string;
+  readonly subjectId: string;
+  readonly conversationId: string;
+}
+
+export interface WorkspaceTx1CapacityReservation {
+  readonly operationId: string;
+  readonly subjectId: string;
+  readonly reservedUnits: number;
+}
+
+export interface WorkspaceTx1StepHandlers {
+  generateIds(): Promise<WorkspaceTx1GeneratedIds> | WorkspaceTx1GeneratedIds;
+  insertOperationFirst(
+    ids: WorkspaceTx1GeneratedIds
+  ): Promise<WorkspaceTx1InsertedOperation>;
+  insertReferencingRecordSecond(
+    ids: WorkspaceTx1GeneratedIds,
+    operation: WorkspaceTx1InsertedOperation
+  ): Promise<WorkspaceTx1InsertedReferencingRecord>;
+  reserveCapacityInTransaction(
+    ids: WorkspaceTx1GeneratedIds,
+    operation: WorkspaceTx1InsertedOperation,
+    referencingRecord: WorkspaceTx1InsertedReferencingRecord
+  ): Promise<WorkspaceTx1CapacityReservation>;
+}
+
+export interface WorkspaceTx1ExecutionReceipt {
+  readonly executedSteps: readonly WorkspaceTx1ExecutionStep[];
+  readonly ids: WorkspaceTx1GeneratedIds;
+  readonly operation: WorkspaceTx1InsertedOperation;
+  readonly referencingRecord: WorkspaceTx1InsertedReferencingRecord;
+  readonly capacityReservation: WorkspaceTx1CapacityReservation;
+}
+
+/**
+ * Executes and verifies the structural TX1 sequence within a caller-supplied
+ * atomic transaction scope:
+ * 1. Generate server-side IDs upfront.
+ * 2. Insert the parent operation FIRST so (operation_id, subject_id) exists.
+ * 3. Insert the referencing message/turn record SECOND using the persisted (operation_id, subject_id).
+ * 4. Reserve quota/commercial capacity in the SAME transaction when applicable.
+ * 5. Commit all steps together, or roll back atomically on any failure.
+ *
+ * Strict TX1 / TX2 Separation:
+ * - TX1 NEVER acquires a concurrency lease or dispatches to an external provider.
+ * - TX2 (separate pre-dispatch transaction, not implemented in EVII-01A) is solely
+ *   responsible for: operation claim/CAS (reserved -> provider_dispatch_started),
+ *   acquiring the concurrency lease, daily provider usage control, and committing
+ *   before external provider dispatch.
+ * - TX1_TX3_CROSS_SCHEMA_RUNTIME: DESIGN_PENDING / NOT_PHYSICALLY_VERIFIED.
+ */
+export async function executeWorkspaceTx1AtomicSequence(
+  runInTransaction: <T>(work: () => Promise<T>) => Promise<T>,
+  handlers: WorkspaceTx1StepHandlers
+): Promise<WorkspaceTx1ExecutionReceipt> {
+  return await runInTransaction(async () => {
+    const executedSteps: WorkspaceTx1ExecutionStep[] = [];
+
+    const ids = await handlers.generateIds();
+    if (
+      !ids.subjectId.trim() ||
+      !ids.conversationId.trim() ||
+      !ids.operationId.trim() ||
+      !ids.referencingRecordId.trim()
+    ) {
+      throw new Error("workspace_tx1_invalid_server_side_ids");
+    }
+    executedSteps.push("generate_server_side_ids");
+
+    const operation = await handlers.insertOperationFirst(ids);
+    if (
+      operation.operationId !== ids.operationId ||
+      operation.subjectId !== ids.subjectId
+    ) {
+      throw new Error("workspace_tx1_operation_identity_mismatch");
+    }
+    executedSteps.push("insert_operation_first");
+
+    const referencingRecord = await handlers.insertReferencingRecordSecond(
+      ids,
+      operation
+    );
+    if (
+      referencingRecord.recordId !== ids.referencingRecordId ||
+      referencingRecord.operationId !== operation.operationId ||
+      referencingRecord.subjectId !== operation.subjectId ||
+      referencingRecord.conversationId !== ids.conversationId
+    ) {
+      throw new Error("workspace_tx1_referencing_record_fk_mismatch");
+    }
+    executedSteps.push("insert_referencing_record_second");
+
+    const capacityReservation = await handlers.reserveCapacityInTransaction(
+      ids,
+      operation,
+      referencingRecord
+    );
+    if (
+      capacityReservation.operationId !== operation.operationId ||
+      capacityReservation.subjectId !== operation.subjectId ||
+      capacityReservation.reservedUnits < 1
+    ) {
+      throw new Error("workspace_tx1_invalid_capacity_reservation");
+    }
+    executedSteps.push("reserve_capacity_in_transaction");
+
+    executedSteps.push("commit_transaction");
+
+    return {
+      executedSteps,
+      ids,
+      operation,
+      referencingRecord,
+      capacityReservation,
+    };
+  });
+}
