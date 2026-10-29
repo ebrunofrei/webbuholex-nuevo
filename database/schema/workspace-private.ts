@@ -2,6 +2,7 @@ import {
   pgSchema,
   uuid,
   varchar,
+  text,
   integer,
   timestamp,
   unique,
@@ -10,6 +11,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 import { subjectIdentities } from "./hermes-control";
 
 export const workspacePrivateSchema = pgSchema("workspace_private");
@@ -207,6 +209,208 @@ export const workspaceConversations = workspacePrivateSchema.table(
     ),
   ]
 );
+
+export const WORKSPACE_MESSAGE_ROLES = ["user", "assistant"] as const;
+
+export type WorkspaceMessageRole = (typeof WORKSPACE_MESSAGE_ROLES)[number];
+
+export function isWorkspaceMessageRole(
+  value: unknown
+): value is WorkspaceMessageRole {
+  return value === "user" || value === "assistant";
+}
+
+export const WORKSPACE_MESSAGE_LIFECYCLE_STATUSES = [
+  "active",
+  "archived",
+  "deleted",
+] as const;
+
+export type WorkspaceMessageLifecycleStatus =
+  (typeof WORKSPACE_MESSAGE_LIFECYCLE_STATUSES)[number];
+
+export function isWorkspaceMessageLifecycleStatus(
+  value: unknown
+): value is WorkspaceMessageLifecycleStatus {
+  return value === "active" || value === "archived" || value === "deleted";
+}
+
+export const WORKSPACE_MESSAGE_ENCRYPTION_ALGORITHMS = [
+  "aes-256-gcm",
+] as const;
+
+export type WorkspaceMessageEncryptionAlgorithm =
+  (typeof WORKSPACE_MESSAGE_ENCRYPTION_ALGORITHMS)[number];
+
+export function isWorkspaceMessageEncryptionAlgorithm(
+  value: unknown
+): value is WorkspaceMessageEncryptionAlgorithm {
+  return value === "aes-256-gcm";
+}
+
+/**
+ * Workspace Messages: User- and Assistant-owned private conversational turns in workspace_private.
+ *
+ * Invariants enforced at the PostgreSQL constraint layer:
+ * 1. Ownership & cross-user isolation:
+ *    - FOREIGN KEY (conversation_id, subject_id) REFERENCES workspace_private.conversations(id, subject_id)
+ *      ON DELETE RESTRICT physically prevents associating a message with a conversation owned by a different subject.
+ *    - subject_id -> hermes_control.subject_identities(id) ON DELETE RESTRICT.
+ * 2. Uniqueness & order:
+ *    - UNIQUE(conversation_id, turn_sequence) ensures deterministic sequential message ordering.
+ *    - CHECK (turn_sequence > 0) guarantees 1-based strictly positive sequencing.
+ *    - UNIQUE(id, subject_id) enables composite foreign keys from future child entities.
+ * 3. Closed roles & lifecycle:
+ *    - message_role IN ('user', 'assistant')
+ *    - lifecycle_status IN ('active', 'archived', 'deleted')
+ * 4. Authenticated Encryption at Rest (AES-256-GCM):
+ *    - Zero plaintext columns (no text/plain, no plaintext_body, no content_text).
+ *    - Encrypted envelope stored in key_version, algorithm, nonce, ciphertext, auth_tag.
+ *    - Direct FK linkage to hermes_control.analysis_operations is deferred to full TX1/TX3 orchestration.
+ */
+export const workspaceMessages = workspacePrivateSchema.table(
+  "messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    conversationId: uuid("conversation_id").notNull(),
+    turnSequence: integer("turn_sequence").notNull(),
+    messageRole: varchar("message_role", {
+      length: 16,
+      enum: WORKSPACE_MESSAGE_ROLES,
+    }).notNull(),
+    lifecycleStatus: varchar("lifecycle_status", {
+      length: 16,
+      enum: WORKSPACE_MESSAGE_LIFECYCLE_STATUSES,
+    })
+      .notNull()
+      .default("active"),
+    keyVersion: varchar("key_version", { length: 32 }).notNull(),
+    algorithm: varchar("algorithm", {
+      length: 32,
+      enum: WORKSPACE_MESSAGE_ENCRYPTION_ALGORITHMS,
+    })
+      .notNull()
+      .default("aes-256-gcm"),
+    nonce: varchar("nonce", { length: 64 }).notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    authTag: varchar("auth_tag", { length: 64 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("messages_id_subject_id_uniq").on(table.id, table.subjectId),
+    unique("messages_conversation_turn_uniq").on(
+      table.conversationId,
+      table.turnSequence
+    ),
+    foreignKey({
+      name: "messages_conversation_subject_fk",
+      columns: [table.conversationId, table.subjectId],
+      foreignColumns: [
+        workspaceConversations.id,
+        workspaceConversations.subjectId,
+      ],
+    })
+      .onDelete("restrict")
+      .onUpdate("no action"),
+    check("messages_turn_sequence_check", sql`${table.turnSequence} > 0`),
+    check(
+      "messages_message_role_check",
+      sql`${table.messageRole} IN ('user', 'assistant')`
+    ),
+    check(
+      "messages_lifecycle_status_check",
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+    ),
+    check(
+      "messages_algorithm_check",
+      sql`${table.algorithm} IN ('aes-256-gcm')`
+    ),
+    check(
+      "messages_key_version_not_empty",
+      sql`length(${table.keyVersion}) > 0`
+    ),
+    check("messages_nonce_not_empty", sql`length(${table.nonce}) > 0`),
+    check("messages_ciphertext_not_empty", sql`length(${table.ciphertext}) > 0`),
+    check("messages_auth_tag_not_empty", sql`length(${table.authTag}) > 0`),
+    index("messages_conversation_lifecycle_turn_idx").on(
+      table.conversationId,
+      table.lifecycleStatus,
+      table.turnSequence
+    ),
+    index("messages_subject_lifecycle_created_idx").on(
+      table.subjectId,
+      table.lifecycleStatus,
+      table.createdAt
+    ),
+  ]
+);
+
+export type WorkspaceMessageSelect = typeof workspaceMessages.$inferSelect;
+export type WorkspaceMessageInsert = typeof workspaceMessages.$inferInsert;
+
+export interface WorkspaceMessageIdentityContract {
+  readonly id: string;
+  readonly subjectId: string;
+  readonly conversationId: string;
+  readonly turnSequence: number;
+}
+
+export const workspaceMessageIdentitySchema = z.object({
+  id: z.string().uuid(),
+  subjectId: z.string().uuid(),
+  conversationId: z.string().uuid(),
+  turnSequence: z.number().int().positive(),
+});
+
+export function parseWorkspaceMessageIdentity(
+  input: unknown
+): WorkspaceMessageIdentityContract {
+  const result = workspaceMessageIdentitySchema.safeParse(input);
+  if (!result.success) {
+    throw new Error(
+      `Invalid workspace message identity: ${result.error.message}`
+    );
+  }
+  return result.data;
+}
+
+export function isValidWorkspaceMessageIdentity(
+  input: unknown
+): input is WorkspaceMessageIdentityContract {
+  return workspaceMessageIdentitySchema.safeParse(input).success;
+}
+
+export const workspaceMessageRoleSchema = z.enum(WORKSPACE_MESSAGE_ROLES);
+export const workspaceMessageLifecycleStatusSchema = z.enum(
+  WORKSPACE_MESSAGE_LIFECYCLE_STATUSES
+);
+export const workspaceMessageEncryptionAlgorithmSchema = z.enum(
+  WORKSPACE_MESSAGE_ENCRYPTION_ALGORITHMS
+);
+
+export interface WorkspaceMessageEncryptedEnvelope {
+  readonly keyVersion: string;
+  readonly algorithm: WorkspaceMessageEncryptionAlgorithm;
+  readonly nonce: string;
+  readonly ciphertext: string;
+  readonly authTag: string;
+}
+
+export const workspaceMessageEncryptedEnvelopeSchema = z.object({
+  keyVersion: z.string().min(1).max(32),
+  algorithm: z.literal("aes-256-gcm"),
+  nonce: z.string().min(1).max(64),
+  ciphertext: z.string().min(1),
+  authTag: z.string().min(1).max(64),
+});
 
 /**
  * Structural TX1 Insertion Order Contract (EVII-01A Mandatory Correction):
