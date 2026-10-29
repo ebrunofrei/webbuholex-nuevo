@@ -244,3 +244,40 @@ export async function withWorkspacePrivateRole<
     return await callback(tx);
   });
 }
+
+export type WorkspaceCoordinatorTransaction = PgTransaction<
+  PostgresJsQueryResultHKT,
+  typeof schema,
+  ExtractTablesWithRelations<typeof schema>
+>;
+
+export interface WorkspaceCoordinatorRoleTransactionScope {
+  execute(query: unknown): Promise<unknown>;
+}
+
+export interface WorkspaceCoordinatorRoleDatabaseScope<
+  TTx extends WorkspaceCoordinatorRoleTransactionScope = WorkspaceCoordinatorTransaction,
+> {
+  transaction<T>(transaction: (tx: TTx) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Executes a transaction under the least-privilege workspace_coordinator_runtime role.
+ *
+ * Invariant: Caller connection role must be authorized to SET LOCAL ROLE
+ * workspace_coordinator_runtime (e.g. workspace_coordinator_login or an authorized
+ * administrative role). Fails closed before executing callback if role switch fails.
+ */
+export async function withWorkspaceCoordinatorRole<
+  T,
+  TTx extends WorkspaceCoordinatorRoleTransactionScope = WorkspaceCoordinatorTransaction,
+>(
+  db: WorkspaceCoordinatorRoleDatabaseScope<TTx>,
+  callback: (tx: TTx) => Promise<T>
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
+    await tx.execute(sql`SET LOCAL ROLE workspace_coordinator_runtime`);
+    return await callback(tx);
+  });
+}

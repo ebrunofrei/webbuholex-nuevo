@@ -415,7 +415,6 @@ export function readHermesControlDatabaseConfig(
     prepare: false,
   };
 }
-
 export type WorkspacePrivateDatabaseRuntimeConfig = DatabaseRuntimeConfig;
 
 export function readWorkspacePrivateDatabaseConfig(
@@ -429,6 +428,29 @@ export function readWorkspacePrivateDatabaseConfig(
   const result = pgUrlSchema.safeParse(url);
   if (!result.success) {
     throw new Error("workspace_private_database_configuration_invalid");
+  }
+
+  return {
+    url: result.data,
+    maxConnections: 1,
+    idleTimeoutSeconds: 20,
+    connectTimeoutSeconds: 5,
+    prepare: false,
+  };
+}
+export type WorkspaceCoordinatorDatabaseRuntimeConfig = DatabaseRuntimeConfig;
+
+export function readWorkspaceCoordinatorDatabaseConfig(
+  source: Readonly<Record<string, string | undefined>> = process.env
+): WorkspaceCoordinatorDatabaseRuntimeConfig {
+  const url = source.DATABASE_WORKSPACE_COORDINATOR_URL;
+  if (!url) {
+    throw new Error("workspace_coordinator_database_configuration_missing");
+  }
+
+  const result = pgUrlSchema.safeParse(url);
+  if (!result.success) {
+    throw new Error("workspace_coordinator_database_configuration_invalid");
   }
 
   return {
