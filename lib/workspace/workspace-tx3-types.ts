@@ -187,6 +187,56 @@ export type WorkspaceAssistantResponseContent = z.infer<
   typeof workspaceAssistantResponseContentSchema
 >;
 
+export const WORKSPACE_ASSISTANT_ENVELOPE_FORMAT =
+  "workspace_assistant_response" as const;
+export const CURRENT_WORKSPACE_ASSISTANT_ENVELOPE_VERSION = 1 as const;
+
+export const workspaceAssistantPayloadEnvelopeSchema = z.object({
+  format: z.literal(WORKSPACE_ASSISTANT_ENVELOPE_FORMAT),
+  version: z.literal(CURRENT_WORKSPACE_ASSISTANT_ENVELOPE_VERSION),
+  response: workspaceAssistantResponseContentSchema,
+});
+
+export type WorkspaceAssistantPayloadEnvelope = z.infer<
+  typeof workspaceAssistantPayloadEnvelopeSchema
+>;
+
+export class WorkspaceAssistantPayloadParsingError extends Error {
+  readonly code:
+    | "corrupted_structured_envelope"
+    | "unsupported_envelope_version"
+    | "invalid_structured_response";
+
+  constructor(
+    code:
+      | "corrupted_structured_envelope"
+      | "unsupported_envelope_version"
+      | "invalid_structured_response",
+    message: string
+  ) {
+    super(message);
+    this.name = "WorkspaceAssistantPayloadParsingError";
+    this.code = code;
+  }
+}
+
+/**
+ * Serializes a validated WorkspaceAssistantResponseContent into the versioned JSON envelope string.
+ * Strictly guarantees that only authorized, normalized response data is serialized.
+ */
+export function serializeWorkspaceAssistantEnvelope(
+  response: WorkspaceAssistantResponseContent
+): string {
+  const parsedResponse =
+    workspaceAssistantResponseContentSchema.parse(response);
+  const envelope: WorkspaceAssistantPayloadEnvelope = {
+    format: WORKSPACE_ASSISTANT_ENVELOPE_FORMAT,
+    version: CURRENT_WORKSPACE_ASSISTANT_ENVELOPE_VERSION,
+    response: parsedResponse,
+  };
+  return JSON.stringify(envelope);
+}
+
 export const workspaceTx3FinalizeInputSchema = z.object({
   operationId: z.string().uuid("operation_id_must_be_valid_uuid"),
   subjectId: z.string().uuid("subject_id_must_be_valid_uuid"),

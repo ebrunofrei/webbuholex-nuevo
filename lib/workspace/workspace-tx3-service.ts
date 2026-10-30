@@ -52,6 +52,7 @@ import {
   verifyResponseAuthorityToken,
   parseAuthoritativeClockTimestamp,
   MIN_TX3_TOKEN_SECRET_LENGTH,
+  serializeWorkspaceAssistantEnvelope,
 } from "./workspace-tx3-types";
 import { WORKSPACE_CONVERSATION_FEATURE } from "./workspace-tx2-types";
 import type { WorkspaceTx2DispatchResult } from "./workspace-tx2-types";
@@ -371,9 +372,10 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        // Step V: Contextual AES-256-GCM Envelope Encryption
+        // Step V: Contextual AES-256-GCM Envelope Encryption (Versioned Structured Response)
+        const serializedPayload = serializeWorkspaceAssistantEnvelope(normalized);
         const envelope = encryptWorkspaceMessagePayload({
-          plaintext: normalized.assistantText,
+          plaintext: serializedPayload,
           key: this.#encryptionKey,
           keyVersion: this.#encryptionKeyVersion,
           aad: {

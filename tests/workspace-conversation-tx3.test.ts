@@ -46,6 +46,10 @@ import {
   executeTx3FromTx2Result,
 } from "@/lib/workspace/workspace-tx3-service";
 import {
+  parsePersistedAssistantPayload,
+  WORKSPACE_ASSISTANT_ENVELOPE_FORMAT,
+} from "@/lib/workspace/workspace-conversation-orchestrator-types";
+import {
   WORKSPACE_TX3_STATUS_FLAGS,
   WorkspaceTx3ClockError,
   parseAuthoritativeClockTimestamp,
@@ -931,7 +935,9 @@ describe("EVII-01B.3D-FIX-01: Workspace TX3 Response Authority & Authoritative P
               messageRole: "assistant",
             },
           });
-          expect(decryptedText).toBe("Respuesta del asistente legal sobre derecho laboral peruano.");
+          const parsedAssistant = parsePersistedAssistantPayload(decryptedText);
+          expect(parsedAssistant.assistantText).toBe("Respuesta del asistente legal sobre derecho laboral peruano.");
+          expect(decryptedText).toContain(WORKSPACE_ASSISTANT_ENVELOPE_FORMAT);
 
           // =========================================================================
           // PRUEBA 2: Intento de respuesta no autorizada rechazado
