@@ -365,6 +365,13 @@
       "when": 1790700000000,
       "tag": "0051_analysis_operations_dispatch_consumption",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1790750000000,
+      "tag": "0052_workspace_coordinator_lease_finalization",
+      "breakpoints": true
     }
   ]
 }

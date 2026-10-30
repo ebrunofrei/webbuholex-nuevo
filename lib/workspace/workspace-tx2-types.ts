@@ -11,6 +11,7 @@
  * - Fail-closed handling and outcome_unknown classification
  */
 
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type {
   HermesOperationStatus,
@@ -171,6 +172,15 @@ export type WorkspaceTx2ConsumptionHandler = (
   payload: WorkspaceExecutionTokenPayload
 ) => Promise<WorkspaceTx2ConsumptionResult>;
 
+export function computeResponseFingerprint(rawResponse: unknown): string {
+  try {
+    const serialized = JSON.stringify(rawResponse);
+    return createHash("sha256").update(serialized ?? "").digest("hex");
+  } catch {
+    return createHash("sha256").update(String(rawResponse)).digest("hex");
+  }
+}
+
 /**
  * Discriminated result of TX2 End-to-End Execution (TX2.A + TX2.B).
  */
@@ -178,8 +188,10 @@ export type WorkspaceTx2DispatchResult =
   | {
       readonly kind: "dispatch_completed";
       readonly operationId: string;
+      readonly subjectId: string;
       readonly leaseId: string;
       readonly providerResponse: unknown;
+      readonly responseAuthorityToken: string;
     }
   | {
       readonly kind: "dispatch_uncertain_outcome";

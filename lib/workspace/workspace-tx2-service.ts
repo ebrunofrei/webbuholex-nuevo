@@ -42,6 +42,7 @@ import {
   WorkspaceTx2SecurityError,
   WorkspaceTx2ExecutionError,
   WORKSPACE_CONVERSATION_FEATURE,
+  computeResponseFingerprint,
 } from "./workspace-tx2-types";
 
 export interface WorkspaceTx2ServiceDependencies {
@@ -392,11 +393,22 @@ export class PostgresWorkspaceTx2Service {
 
       // Successful dispatch: do NOT release concurrency lease or quota.
       // Lease authority remains held for TX3 to finalize assistant response and committed quota.
+      const responseFingerprint = computeResponseFingerprint(outcome.rawResponse);
+      const responseAuthorityToken = this.#mintResponseAuthorityToken({
+        operationId: request.operationId,
+        subjectId: request.subjectId,
+        leaseId: payload.leaseId,
+        responseFingerprint,
+        issuedAt: this.#now().getTime(),
+      });
+
       return {
         kind: "dispatch_completed",
         operationId: request.operationId,
+        subjectId: request.subjectId,
         leaseId: payload.leaseId,
         providerResponse: outcome.rawResponse,
+        responseAuthorityToken,
       };
     } catch (error) {
       // Unhandled exception from provider: mark outcome_unknown with policy_pending quota
@@ -439,6 +451,20 @@ export class PostgresWorkspaceTx2Service {
       operationId: authRes.operationId,
       subjectId: authRes.subjectId,
     });
+  }
+
+  #mintResponseAuthorityToken(payload: {
+    operationId: string;
+    subjectId: string;
+    leaseId: string;
+    responseFingerprint: string;
+    issuedAt: number;
+  }): string {
+    const data = `resp_auth:${payload.operationId}:${payload.subjectId}:${payload.leaseId}:${payload.responseFingerprint}:${payload.issuedAt}`;
+    const hmac = createHmac("sha256", this.#tokenSecret)
+      .update(data)
+      .digest("hex");
+    return `${TOKEN_PREFIX}.resp.${payload.operationId}.${payload.subjectId}.${payload.leaseId}.${payload.responseFingerprint}.${payload.issuedAt}.${hmac}`;
   }
 
   #mintExecutionToken(payload: WorkspaceExecutionTokenPayload): string {
