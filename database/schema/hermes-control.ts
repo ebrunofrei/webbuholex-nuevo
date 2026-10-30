@@ -105,8 +105,15 @@ export const analysisOperations = hermesControlSchema.table(
       .notNull()
       .references(() => subjectIdentities.id, { onDelete: "restrict" }),
     idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
-    recordId: varchar("record_id", { length: 64 }).notNull(),
-    recordVersion: integer("record_version").notNull(),
+    feature: varchar("feature", {
+      length: 32,
+      enum: ["jurisprudence_interpretation", "workspace_conversation"],
+    })
+      .notNull()
+      .default("jurisprudence_interpretation"),
+    requestFingerprint: varchar("request_fingerprint", { length: 128 }),
+    recordId: varchar("record_id", { length: 64 }),
+    recordVersion: integer("record_version"),
     status: varchar("status", {
       length: 32,
       enum: [
@@ -156,7 +163,14 @@ export const analysisOperations = hermesControlSchema.table(
       .on(table.subjectId, table.recordId, table.recordVersion)
       .where(sql`${table.status} IN ('reserved', 'provider_dispatch_started')`),
     check("analysis_operations_units_check", sql`${table.units} >= 1`),
-    check("analysis_operations_record_version_check", sql`${table.recordVersion} > 0`),
+    check(
+      "analysis_operations_feature_check",
+      sql`${table.feature} IN ('jurisprudence_interpretation', 'workspace_conversation')`
+    ),
+    check(
+      "analysis_operations_feature_record_check",
+      sql`(${table.feature} = 'jurisprudence_interpretation' AND ${table.recordId} IS NOT NULL AND ${table.recordVersion} IS NOT NULL AND ${table.recordVersion} > 0) OR (${table.feature} = 'workspace_conversation' AND ${table.recordId} IS NULL AND ${table.recordVersion} IS NULL)`
+    ),
     check(
       "analysis_operations_status_check",
       sql`${table.status} IN ('reserved', 'released', 'expired_before_dispatch', 'provider_dispatch_started', 'completed_success', 'completed_validation_failure', 'completed_grounding_failure', 'outcome_unknown')`
