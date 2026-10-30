@@ -4,15 +4,20 @@ import * as schema from "@/database/schema";
 import {
   getWorkspaceCoordinatorDatabase,
   getHermesControlDatabase,
+  getWorkspacePrivateDatabase,
 } from "@/database/client";
 import {
   readWorkspaceCoordinatorDatabaseConfig,
   readHermesControlDatabaseConfig,
+  readWorkspacePrivateDatabaseConfig,
 } from "@/database/config";
 import {
   withHermesControlRole,
+  withWorkspacePrivateRole,
   type HermesControlTransaction,
   type WorkspaceCoordinatorRoleDatabaseScope,
+  type WorkspacePrivateRoleDatabaseScope,
+  type WorkspacePrivateTransaction,
 } from "@/database/roles";
 import {
   PostgresWorkspaceCrossSchemaCoordinator,
@@ -44,6 +49,11 @@ import type {
   WorkspaceConversationContextLimits,
   WorkspaceConversationOrchestratorResult,
 } from "./workspace-conversation-orchestrator-types";
+import {
+  PostgresWorkspaceConversationManagementService,
+  type WorkspaceConversationManagementService,
+  type WorkspacePrivateRoleRunner,
+} from "./workspace-conversation-management-service";
 
 export interface WorkspaceConversationOrchestratorPort {
   processConversationMessage(
@@ -56,13 +66,22 @@ export interface WorkspaceConversationRuntime {
   readonly orchestrator: WorkspaceConversationOrchestratorPort;
   readonly subjectRepository: HermesSubjectRepository;
   readonly simulatedProvider: SimulatedWorkspaceConversationProvider;
+  readonly managementService?: WorkspaceConversationManagementService | undefined;
+}
+
+export interface WorkspaceConversationManagementRuntime {
+  readonly managementService: WorkspaceConversationManagementService;
+  readonly subjectRepository: HermesSubjectRepository;
 }
 
 export interface WorkspaceConversationRuntimeDependencies {
   readonly coordinatorDb?: WorkspaceCoordinatorRoleDatabaseScope | undefined;
   readonly hermesDb?: PostgresJsDatabase<typeof schema> | undefined;
+  readonly workspacePrivateDb?: WorkspacePrivateRoleDatabaseScope | undefined;
   readonly getCoordinatorDatabase?: (() => WorkspaceCoordinatorRoleDatabaseScope) | undefined;
   readonly getHermesControlDatabase?: (() => PostgresJsDatabase<typeof schema>) | undefined;
+  readonly getWorkspacePrivateDatabase?: (() => WorkspacePrivateRoleDatabaseScope) | undefined;
+  readonly workspacePrivateRoleRunner?: WorkspacePrivateRoleRunner | undefined;
   readonly coordinator?: WorkspaceCrossSchemaTransactionCoordinator | undefined;
   readonly tx1Service?: PostgresWorkspaceTx1Service | undefined;
   readonly tx2Service?: PostgresWorkspaceTx2Service | undefined;
@@ -70,6 +89,7 @@ export interface WorkspaceConversationRuntimeDependencies {
   readonly orchestrator?: WorkspaceConversationOrchestratorPort | undefined;
   readonly subjectRepository?: HermesSubjectRepository | undefined;
   readonly simulatedProvider?: SimulatedWorkspaceConversationProvider | undefined;
+  readonly managementService?: WorkspaceConversationManagementService | undefined;
   readonly providerOptions?: SimulatedWorkspaceConversationProviderOptions | undefined;
   readonly config?: WorkspaceConversationConfig | undefined;
   readonly encryptionKey?: Buffer | undefined;
@@ -119,15 +139,15 @@ export function createWorkspaceConversationRuntime(
   const now = dependencies.now;
 
   // 2. Resolve Coordinator DB and Coordinator
+  const coordinatorDb =
+    dependencies.coordinatorDb ??
+    (dependencies.getCoordinatorDatabase
+      ? dependencies.getCoordinatorDatabase()
+      : getWorkspaceCoordinatorDatabase(
+          readWorkspaceCoordinatorDatabaseConfig(env)
+        ));
   let coordinator = dependencies.coordinator;
   if (!coordinator) {
-    const coordinatorDb =
-      dependencies.coordinatorDb ??
-      (dependencies.getCoordinatorDatabase
-        ? dependencies.getCoordinatorDatabase()
-        : getWorkspaceCoordinatorDatabase(
-            readWorkspaceCoordinatorDatabaseConfig(env)
-          ));
     coordinator = new PostgresWorkspaceCrossSchemaCoordinator(coordinatorDb);
   }
 
@@ -227,9 +247,137 @@ export function createWorkspaceConversationRuntime(
     );
   }
 
+  let memoizedManagementService: WorkspaceConversationManagementService | undefined =
+    dependencies.managementService;
+
+  const resolveManagementService = (): WorkspaceConversationManagementService => {
+    if (!memoizedManagementService) {
+      let roleRunner = dependencies.workspacePrivateRoleRunner;
+      if (!roleRunner) {
+        let privateDb = dependencies.workspacePrivateDb;
+        if (!privateDb) {
+          if (dependencies.getWorkspacePrivateDatabase) {
+            privateDb = dependencies.getWorkspacePrivateDatabase();
+          } else {
+            privateDb = getWorkspacePrivateDatabase(
+              readWorkspacePrivateDatabaseConfig(env)
+            );
+          }
+        }
+        roleRunner = async <T>(
+          callback: (tx: WorkspacePrivateTransaction) => Promise<T>
+        ): Promise<T> => {
+          return withWorkspacePrivateRole(privateDb, callback);
+        };
+      }
+      memoizedManagementService =
+        new PostgresWorkspaceConversationManagementService({
+          roleRunner,
+          config: {
+            encryptionKey,
+            encryptionKeyVersion,
+          },
+        });
+    }
+    return memoizedManagementService;
+  };
+
   return {
     orchestrator,
     subjectRepository,
     simulatedProvider,
+    get managementService(): WorkspaceConversationManagementService {
+      return resolveManagementService();
+    },
+  };
+}
+
+export function createWorkspaceConversationManagementRuntime(
+  dependencies: WorkspaceConversationRuntimeDependencies = {}
+): WorkspaceConversationManagementRuntime {
+  const env = dependencies.env ?? process.env;
+
+  let config: WorkspaceConversationConfig | undefined = dependencies.config;
+  if (!config) {
+    if (
+      dependencies.encryptionKey &&
+      dependencies.encryptionKeyVersion &&
+      dependencies.fingerprintSecret &&
+      dependencies.tokenSecret &&
+      dependencies.limits
+    ) {
+      config = {
+        encryptionKey: dependencies.encryptionKey,
+        encryptionKeyVersion: dependencies.encryptionKeyVersion,
+        fingerprintSecret: dependencies.fingerprintSecret,
+        tokenSecret: dependencies.tokenSecret,
+        limits: dependencies.limits,
+      };
+    } else {
+      config = readWorkspaceConversationConfig(env);
+    }
+  }
+
+  const encryptionKey = dependencies.encryptionKey ?? config.encryptionKey;
+  const encryptionKeyVersion =
+    dependencies.encryptionKeyVersion ?? config.encryptionKeyVersion;
+
+  let managementService = dependencies.managementService;
+  if (!managementService) {
+    let roleRunner = dependencies.workspacePrivateRoleRunner;
+    if (!roleRunner) {
+      let privateDb = dependencies.workspacePrivateDb;
+      if (!privateDb) {
+        if (dependencies.getWorkspacePrivateDatabase) {
+          privateDb = dependencies.getWorkspacePrivateDatabase();
+        } else {
+          privateDb = getWorkspacePrivateDatabase(
+            readWorkspacePrivateDatabaseConfig(env)
+          );
+        }
+      }
+      roleRunner = async <T>(
+        callback: (tx: WorkspacePrivateTransaction) => Promise<T>
+      ): Promise<T> => {
+        return withWorkspacePrivateRole(privateDb, callback);
+      };
+    }
+
+    managementService = new PostgresWorkspaceConversationManagementService({
+      roleRunner,
+      config: {
+        encryptionKey,
+        encryptionKeyVersion,
+      },
+    });
+  }
+
+  let memoizedRunner: HermesControlRoleRunner | undefined;
+  const getRoleRunner = (): HermesControlRoleRunner => {
+    if (!memoizedRunner) {
+      const hermesDb =
+        dependencies.hermesDb ??
+        (dependencies.getHermesControlDatabase
+          ? dependencies.getHermesControlDatabase()
+          : getHermesControlDatabase(readHermesControlDatabaseConfig(env)));
+
+      memoizedRunner = async <T>(
+        callback: (tx: HermesControlTransaction) => Promise<T>
+      ): Promise<T> => {
+        return withHermesControlRole(hermesDb, callback);
+      };
+    }
+    return memoizedRunner;
+  };
+
+  const subjectRepository =
+    dependencies.subjectRepository ??
+    new PostgresHermesSubjectRepository({
+      roleRunner: getRoleRunner(),
+    });
+
+  return {
+    managementService,
+    subjectRepository,
   };
 }
