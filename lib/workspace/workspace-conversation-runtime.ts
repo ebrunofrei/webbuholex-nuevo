@@ -144,8 +144,8 @@ export function createWorkspaceConversationRuntime(
     (dependencies.getCoordinatorDatabase
       ? dependencies.getCoordinatorDatabase()
       : getWorkspaceCoordinatorDatabase(
-          readWorkspaceCoordinatorDatabaseConfig(env)
-        ));
+        readWorkspaceCoordinatorDatabaseConfig(env)
+      ));
   let coordinator = dependencies.coordinator;
   if (!coordinator) {
     coordinator = new PostgresWorkspaceCrossSchemaCoordinator(coordinatorDb);

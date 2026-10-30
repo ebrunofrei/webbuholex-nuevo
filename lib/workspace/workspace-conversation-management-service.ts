@@ -57,11 +57,11 @@ export interface WorkspaceConversationManagementService {
     options: { readonly limit: number; readonly cursor?: string | undefined }
   ): Promise<
     | {
-        readonly kind: "success";
-        readonly items: readonly WorkspaceConversationSummary[];
-        readonly nextCursor: string | null;
-        readonly hasMore: boolean;
-      }
+      readonly kind: "success";
+      readonly items: readonly WorkspaceConversationSummary[];
+      readonly nextCursor: string | null;
+      readonly hasMore: boolean;
+    }
     | { readonly kind: "project_not_found" }
     | { readonly kind: "invalid_cursor" }
   >;
@@ -84,11 +84,11 @@ export interface WorkspaceConversationManagementService {
     }
   ): Promise<
     | {
-        readonly kind: "success";
-        readonly items: readonly DecryptedWorkspaceMessage[];
-        readonly nextCursor: number | null;
-        readonly hasMore: boolean;
-      }
+      readonly kind: "success";
+      readonly items: readonly DecryptedWorkspaceMessage[];
+      readonly nextCursor: number | null;
+      readonly hasMore: boolean;
+    }
     | { readonly kind: "conversation_not_found" }
     | { readonly kind: "decryption_failed"; readonly reason: string }
   >;
@@ -101,8 +101,7 @@ export interface WorkspaceConversationManagementService {
 }
 
 export class PostgresWorkspaceConversationManagementService
-  implements WorkspaceConversationManagementService
-{
+  implements WorkspaceConversationManagementService {
   private readonly roleRunner: WorkspacePrivateRoleRunner;
   private readonly config: WorkspaceConversationManagementServiceConfig;
 
@@ -197,11 +196,11 @@ export class PostgresWorkspaceConversationManagementService
     options: { readonly limit: number; readonly cursor?: string | undefined }
   ): Promise<
     | {
-        readonly kind: "success";
-        readonly items: readonly WorkspaceConversationSummary[];
-        readonly nextCursor: string | null;
-        readonly hasMore: boolean;
-      }
+      readonly kind: "success";
+      readonly items: readonly WorkspaceConversationSummary[];
+      readonly nextCursor: string | null;
+      readonly hasMore: boolean;
+    }
     | { readonly kind: "project_not_found" }
     | { readonly kind: "invalid_cursor" }
   > {
@@ -357,11 +356,11 @@ export class PostgresWorkspaceConversationManagementService
     }
   ): Promise<
     | {
-        readonly kind: "success";
-        readonly items: readonly DecryptedWorkspaceMessage[];
-        readonly nextCursor: number | null;
-        readonly hasMore: boolean;
-      }
+      readonly kind: "success";
+      readonly items: readonly DecryptedWorkspaceMessage[];
+      readonly nextCursor: number | null;
+      readonly hasMore: boolean;
+    }
     | { readonly kind: "conversation_not_found" }
     | { readonly kind: "decryption_failed"; readonly reason: string }
   > {

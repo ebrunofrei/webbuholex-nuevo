@@ -106,6 +106,10 @@ export const workspaceProjects = workspacePrivateSchema.table(
     subjectId: uuid("subject_id")
       .notNull()
       .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    name: varchar("name", { length: 255 })
+      .notNull()
+      .default("Proyecto sin título"),
+    description: text("description"),
     lifecycleStatus: varchar("lifecycle_status", {
       length: 16,
       enum: WORKSPACE_LIFECYCLE_STATUSES,
