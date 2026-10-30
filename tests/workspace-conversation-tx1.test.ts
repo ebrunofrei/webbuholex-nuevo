@@ -81,6 +81,8 @@ const WORKSPACE_CONVERSATION_MIGRATION_CHAIN_FILES = [
   "0047_workspace_messages_operation_binding.sql",
   "0048_workspace_cross_schema_coordinator.sql",
   "0049_workspace_conversational_operations.sql",
+  "0050_provider_daily_usage_workspace_conversation.sql",
+  "0051_analysis_operations_dispatch_consumption.sql",
 ] as const;
 
 const WORKSPACE_TEST_ROLES = [

@@ -147,6 +147,7 @@ export const analysisOperations = hermesControlSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     reservedExpiresAt: timestamp("reserved_expires_at", { withTimezone: true }).notNull(),
     dispatchStartedAt: timestamp("dispatch_started_at", { withTimezone: true }),
+    dispatchConsumedAt: timestamp("dispatch_consumed_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -224,7 +225,7 @@ export const providerDailyUsage = hermesControlSchema.table(
     dayUtc: date("day_utc").notNull(),
     feature: varchar("feature", {
       length: 32,
-      enum: ["jurisprudence_interpretation"],
+      enum: ["jurisprudence_interpretation", "workspace_conversation"],
     }).notNull(),
     callCount: integer("call_count").notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -237,7 +238,7 @@ export const providerDailyUsage = hermesControlSchema.table(
     check("provider_daily_usage_call_count_check", sql`${table.callCount} >= 0`),
     check(
       "provider_daily_usage_feature_check",
-      sql`${table.feature} IN ('jurisprudence_interpretation')`
+      sql`${table.feature} IN ('jurisprudence_interpretation', 'workspace_conversation')`
     ),
   ]
 );

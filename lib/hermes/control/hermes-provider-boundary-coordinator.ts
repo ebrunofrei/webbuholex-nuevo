@@ -30,6 +30,7 @@ import {
   type HermesOperationStatus,
   type HermesUserQuotaStatus,
   type HermesPlatformCostStatus,
+  type HermesFeatureKey,
 } from "./hermes-control-contracts";
 import {
   HermesControlPersistenceError,
@@ -383,6 +384,14 @@ export function validateOperationId(operationId: unknown): string {
 }
 
 /**
+ * Optional constraints for provider boundary acquisition.
+ */
+export interface HermesProviderBoundaryOptions {
+  readonly expectedSubjectId?: string;
+  readonly feature?: HermesFeatureKey;
+}
+
+/**
  * Discriminated result of a provider boundary acquisition attempt.
  */
 export type HermesProviderBoundaryResult =
@@ -406,6 +415,14 @@ export type HermesProviderBoundaryResult =
     }
   | {
       readonly kind: "not_found";
+      readonly operationId: string;
+    }
+  | {
+      readonly kind: "owner_mismatch";
+      readonly operationId: string;
+    }
+  | {
+      readonly kind: "feature_mismatch";
       readonly operationId: string;
     }
   | {
@@ -448,7 +465,8 @@ export type HermesLeaseReleaseResult =
 export interface HermesProviderBoundaryCoordinatorHandler {
   readonly beginProviderDispatch?: (
     operationId: string,
-    limits: HermesProviderBoundaryLimits
+    limits: HermesProviderBoundaryLimits,
+    options?: HermesProviderBoundaryOptions
   ) => Promise<HermesProviderBoundaryResult>;
   readonly releaseConcurrencyLease?: (
     operationId: string
@@ -465,7 +483,8 @@ export interface PostgresHermesProviderBoundaryCoordinatorDependencies {
 export interface HermesProviderBoundaryCoordinator {
   beginProviderDispatch(
     operationId: string,
-    limits: HermesProviderBoundaryLimits
+    limits: HermesProviderBoundaryLimits,
+    options?: HermesProviderBoundaryOptions
   ): Promise<HermesProviderBoundaryResult>;
 
   releaseConcurrencyLease(
@@ -502,14 +521,15 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
    */
   async beginProviderDispatch(
     rawOperationId: string,
-    rawLimits: HermesProviderBoundaryLimits
+    rawLimits: HermesProviderBoundaryLimits,
+    options?: HermesProviderBoundaryOptions
   ): Promise<HermesProviderBoundaryResult> {
     const operationId = validateOperationId(rawOperationId);
     const limits = validateProviderBoundaryLimits(rawLimits);
 
     if (this.#deps.handler?.beginProviderDispatch) {
       try {
-        return await this.#deps.handler.beginProviderDispatch(operationId, limits);
+        return await this.#deps.handler.beginProviderDispatch(operationId, limits, options);
       } catch (error) {
         if (error instanceof HermesProviderBoundaryValidationError) {
           throw error;
@@ -526,6 +546,16 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
         const op = await this.#lockOperation(tx, operationId);
         if (!op) {
           return { kind: "not_found", operationId };
+        }
+
+        // Owner verification
+        if (options?.expectedSubjectId !== undefined && op.subjectId !== options.expectedSubjectId) {
+          return { kind: "owner_mismatch", operationId };
+        }
+
+        // Feature verification
+        if (options?.feature !== undefined && op.feature !== options.feature) {
+          return { kind: "feature_mismatch", operationId };
         }
 
         // Step 2: Classify existing operation state
@@ -638,6 +668,10 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
         const leaseId = leaseRow["lease_id"];
 
         // Step 11: Atomically consume daily provider slot
+        const targetFeatureSql =
+          options?.feature === "workspace_conversation"
+            ? sql.raw("'workspace_conversation'")
+            : sql.raw("'jurisprudence_interpretation'");
         const dailyResult = await tx.execute(
           sql`
           INSERT INTO "hermes_control"."provider_daily_usage" (
@@ -648,7 +682,7 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
           )
           SELECT
             (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date,
-            'jurisprudence_interpretation',
+            ${targetFeatureSql},
             1,
             now()
           WHERE ${limits.dailyProviderCallLimit}::integer >= 1
@@ -895,6 +929,7 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
   ): Promise<{
     id: string;
     subjectId: string;
+    feature: HermesFeatureKey;
     status: HermesOperationStatus;
     userQuotaStatus: HermesUserQuotaStatus;
     platformCostStatus: HermesPlatformCostStatus;
@@ -906,6 +941,7 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
       .select({
         id: analysisOperations.id,
         subjectId: analysisOperations.subjectId,
+        feature: analysisOperations.feature,
         status: analysisOperations.status,
         userQuotaStatus: analysisOperations.userQuotaStatus,
         platformCostStatus: analysisOperations.platformCostStatus,
@@ -922,13 +958,19 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
       return null;
     }
 
-    if (typeof row.id !== "string" || typeof row.subjectId !== "string") {
+    const feature = row.feature ?? "jurisprudence_interpretation";
+    if (
+      typeof row.id !== "string" ||
+      typeof row.subjectId !== "string" ||
+      (feature !== "jurisprudence_interpretation" && feature !== "workspace_conversation")
+    ) {
       throw new HermesControlPersistenceError("persistence_inconsistency");
     }
 
     return {
       id: row.id,
       subjectId: row.subjectId,
+      feature,
       status: parseHermesOperationStatus(row.status),
       userQuotaStatus: parseHermesUserQuotaStatus(row.userQuotaStatus),
       platformCostStatus: parseHermesPlatformCostStatus(row.platformCostStatus),

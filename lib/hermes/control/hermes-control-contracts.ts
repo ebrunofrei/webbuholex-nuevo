@@ -69,6 +69,7 @@ export type HermesUserQuotaStatus = (typeof HERMES_USER_QUOTA_STATUSES)[number];
  */
 export const HERMES_FEATURE_KEYS = [
   "jurisprudence_interpretation",
+  "workspace_conversation",
 ] as const;
 
 export type HermesFeatureKey = (typeof HERMES_FEATURE_KEYS)[number];
