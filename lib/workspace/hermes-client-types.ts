@@ -1,0 +1,138 @@
+/**
+ * Hermes Client Types & API Response Contracts
+ * Governing: EVII-01B.3I
+ *
+ * Client-safe data contracts for authenticated Hermes workspace integration.
+ * Fully decoupled from server-only and node:crypto modules.
+ */
+
+export interface WorkspaceProjectSummaryDto {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly lifecycleStatus: "active" | "archived" | "deleted";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WorkspaceConversationSummaryDto {
+  readonly id: string;
+  readonly projectId: string;
+  readonly scopeKind: "project";
+  readonly lastTurnSequence: number;
+  readonly lifecycleStatus: "active" | "archived" | "deleted";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WorkspaceAssistantCitationDto {
+  readonly title: string;
+  readonly documentNumber?: string | undefined;
+  readonly year?: number | undefined;
+  readonly source?: string | undefined;
+  readonly url?: string | undefined;
+  readonly excerpt?: string | undefined;
+}
+
+export interface WorkspaceAssistantResponseContentDto {
+  readonly assistantText: string;
+  readonly providerModel?: {
+    readonly provider: string;
+    readonly model: string;
+  } | undefined;
+  readonly usage?: {
+    readonly promptTokens?: number | undefined;
+    readonly completionTokens?: number | undefined;
+    readonly totalTokens?: number | undefined;
+  } | undefined;
+  readonly citations: readonly WorkspaceAssistantCitationDto[];
+  readonly technicalMetadata?: Readonly<Record<string, string | number | boolean | null>> | undefined;
+}
+
+export interface DecryptedWorkspaceUserMessageDto {
+  readonly id: string;
+  readonly turnSequence: number;
+  readonly messageRole: "user";
+  readonly content: string;
+  readonly createdAt: string;
+}
+
+export interface DecryptedWorkspaceAssistantMessageDto {
+  readonly id: string;
+  readonly turnSequence: number;
+  readonly messageRole: "assistant";
+  readonly content: string;
+  readonly response: WorkspaceAssistantResponseContentDto;
+  readonly createdAt: string;
+}
+
+export type DecryptedWorkspaceMessageDto =
+  | DecryptedWorkspaceUserMessageDto
+  | DecryptedWorkspaceAssistantMessageDto;
+
+export interface HermesSendMessageSuccessData {
+  readonly conversationId: string;
+  readonly userMessageId: string;
+  readonly assistantMessageId: string;
+  readonly userTurnSequence: number;
+  readonly assistantTurnSequence: number;
+  readonly response: WorkspaceAssistantResponseContentDto;
+  readonly isReplay: boolean;
+  readonly completedAt: string;
+}
+
+export interface HermesApiSuccessResponse<T> {
+  readonly ok: true;
+  readonly data: T;
+}
+
+export interface HermesApiErrorDetail {
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface HermesApiErrorResponse {
+  readonly ok: false;
+  readonly error: HermesApiErrorDetail;
+}
+
+export type HermesApiResponse<T> =
+  | HermesApiSuccessResponse<T>
+  | HermesApiErrorResponse;
+
+export interface ListProjectsResponseData {
+  readonly items: readonly WorkspaceProjectSummaryDto[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+}
+
+export interface CreateProjectResponseData {
+  readonly project: WorkspaceProjectSummaryDto;
+}
+
+export interface ListConversationsResponseData {
+  readonly items: readonly WorkspaceConversationSummaryDto[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+}
+
+export interface CreateConversationResponseData {
+  readonly conversation: WorkspaceConversationSummaryDto;
+}
+
+export interface ListMessagesResponseData {
+  readonly items: readonly DecryptedWorkspaceMessageDto[];
+  readonly nextCursor: number | null;
+  readonly hasMore: boolean;
+}
+
+export interface SendConversationMessageInput {
+  readonly conversationId: string;
+  readonly messageText: string;
+  readonly idempotencyKey: string;
+  readonly config?: {
+    readonly modelId?: string | undefined;
+    readonly temperature?: number | undefined;
+    readonly maxTokens?: number | undefined;
+  } | undefined;
+}

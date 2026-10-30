@@ -1,3 +1,11 @@
-import { WorkspacePlaceholder } from "@/components/workspace/workspace-placeholder";
+import type { Metadata } from "next";
+import { HermesProjectsManager } from "@/components/workspace/hermes-projects-manager";
 
-export default function WorkspaceProjectsPage() { return <WorkspacePlaceholder title="Proyectos" description="Organización futura de asuntos y trabajo jurídico personal." />; }
+export const metadata: Metadata = {
+  title: "Proyectos | Espacio BúhoLex",
+  description: "Gestión de proyectos y expedientes jurídicos privados en BúhoLex.",
+};
+
+export default function WorkspaceProjectsPage() {
+  return <HermesProjectsManager />;
+}
