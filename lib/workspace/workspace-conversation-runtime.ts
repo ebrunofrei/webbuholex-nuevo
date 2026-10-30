@@ -1,0 +1,235 @@
+import "server-only";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import * as schema from "@/database/schema";
+import {
+  getWorkspaceCoordinatorDatabase,
+  getHermesControlDatabase,
+} from "@/database/client";
+import {
+  readWorkspaceCoordinatorDatabaseConfig,
+  readHermesControlDatabaseConfig,
+} from "@/database/config";
+import {
+  withHermesControlRole,
+  type HermesControlTransaction,
+  type WorkspaceCoordinatorRoleDatabaseScope,
+} from "@/database/roles";
+import {
+  PostgresWorkspaceCrossSchemaCoordinator,
+  type WorkspaceCrossSchemaTransactionCoordinator,
+} from "./workspace-cross-schema-coordinator";
+import { PostgresWorkspaceTx1Service } from "./workspace-tx1-service";
+import { PostgresWorkspaceTx2Service } from "./workspace-tx2-service";
+import { PostgresWorkspaceTx3Service } from "./workspace-tx3-service";
+import { PostgresWorkspaceConversationOrchestrator } from "./workspace-conversation-orchestrator";
+import {
+  SimulatedWorkspaceConversationProvider,
+  type SimulatedWorkspaceConversationProviderOptions,
+} from "./simulated-workspace-conversation-provider";
+import {
+  PostgresHermesSubjectRepository,
+  type HermesSubjectRepository,
+  type HermesControlRoleRunner,
+} from "@/lib/hermes/control/hermes-subject-repository";
+import {
+  PostgresHermesProviderBoundaryCoordinator,
+  type HermesProviderBoundaryLimits,
+} from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
+import { PostgresHermesQuotaCoordinator } from "@/lib/hermes/control/hermes-quota-coordinator";
+import {
+  readWorkspaceConversationConfig,
+  type WorkspaceConversationConfig,
+} from "./workspace-conversation-config";
+import type {
+  WorkspaceConversationContextLimits,
+  WorkspaceConversationOrchestratorResult,
+} from "./workspace-conversation-orchestrator-types";
+
+export interface WorkspaceConversationOrchestratorPort {
+  processConversationMessage(
+    subjectId: string,
+    rawInput: unknown
+  ): Promise<WorkspaceConversationOrchestratorResult>;
+}
+
+export interface WorkspaceConversationRuntime {
+  readonly orchestrator: WorkspaceConversationOrchestratorPort;
+  readonly subjectRepository: HermesSubjectRepository;
+  readonly simulatedProvider: SimulatedWorkspaceConversationProvider;
+}
+
+export interface WorkspaceConversationRuntimeDependencies {
+  readonly coordinatorDb?: WorkspaceCoordinatorRoleDatabaseScope | undefined;
+  readonly hermesDb?: PostgresJsDatabase<typeof schema> | undefined;
+  readonly getCoordinatorDatabase?: (() => WorkspaceCoordinatorRoleDatabaseScope) | undefined;
+  readonly getHermesControlDatabase?: (() => PostgresJsDatabase<typeof schema>) | undefined;
+  readonly coordinator?: WorkspaceCrossSchemaTransactionCoordinator | undefined;
+  readonly tx1Service?: PostgresWorkspaceTx1Service | undefined;
+  readonly tx2Service?: PostgresWorkspaceTx2Service | undefined;
+  readonly tx3Service?: PostgresWorkspaceTx3Service | undefined;
+  readonly orchestrator?: WorkspaceConversationOrchestratorPort | undefined;
+  readonly subjectRepository?: HermesSubjectRepository | undefined;
+  readonly simulatedProvider?: SimulatedWorkspaceConversationProvider | undefined;
+  readonly providerOptions?: SimulatedWorkspaceConversationProviderOptions | undefined;
+  readonly config?: WorkspaceConversationConfig | undefined;
+  readonly encryptionKey?: Buffer | undefined;
+  readonly encryptionKeyVersion?: string | undefined;
+  readonly fingerprintSecret?: string | undefined;
+  readonly tokenSecret?: string | undefined;
+  readonly limits?: HermesProviderBoundaryLimits | undefined;
+  readonly contextLimits?: WorkspaceConversationContextLimits | undefined;
+  readonly now?: (() => Date) | undefined;
+  readonly env?: Partial<NodeJS.ProcessEnv> | undefined;
+}
+
+export function createWorkspaceConversationRuntime(
+  dependencies: WorkspaceConversationRuntimeDependencies = {}
+): WorkspaceConversationRuntime {
+  const env = dependencies.env ?? process.env;
+
+  // 1. Resolve configuration (or read from environment)
+  let config: WorkspaceConversationConfig | undefined = dependencies.config;
+  if (!config) {
+    if (
+      dependencies.encryptionKey &&
+      dependencies.encryptionKeyVersion &&
+      dependencies.fingerprintSecret &&
+      dependencies.tokenSecret &&
+      dependencies.limits
+    ) {
+      config = {
+        encryptionKey: dependencies.encryptionKey,
+        encryptionKeyVersion: dependencies.encryptionKeyVersion,
+        fingerprintSecret: dependencies.fingerprintSecret,
+        tokenSecret: dependencies.tokenSecret,
+        limits: dependencies.limits,
+      };
+    } else {
+      config = readWorkspaceConversationConfig(env);
+    }
+  }
+
+  const encryptionKey = dependencies.encryptionKey ?? config.encryptionKey;
+  const encryptionKeyVersion =
+    dependencies.encryptionKeyVersion ?? config.encryptionKeyVersion;
+  const fingerprintSecret =
+    dependencies.fingerprintSecret ?? config.fingerprintSecret;
+  const tokenSecret = dependencies.tokenSecret ?? config.tokenSecret;
+  const limits = dependencies.limits ?? config.limits;
+  const now = dependencies.now;
+
+  // 2. Resolve Coordinator DB and Coordinator
+  let coordinator = dependencies.coordinator;
+  if (!coordinator) {
+    const coordinatorDb =
+      dependencies.coordinatorDb ??
+      (dependencies.getCoordinatorDatabase
+        ? dependencies.getCoordinatorDatabase()
+        : getWorkspaceCoordinatorDatabase(
+            readWorkspaceCoordinatorDatabaseConfig(env)
+          ));
+    coordinator = new PostgresWorkspaceCrossSchemaCoordinator(coordinatorDb);
+  }
+
+  // 3. Resolve Hermes DB and Role Runner for Hermes Control
+  let memoizedRunner: HermesControlRoleRunner | undefined;
+  const getRoleRunner = (): HermesControlRoleRunner => {
+    if (!memoizedRunner) {
+      const hermesDb =
+        dependencies.hermesDb ??
+        (dependencies.getHermesControlDatabase
+          ? dependencies.getHermesControlDatabase()
+          : getHermesControlDatabase(readHermesControlDatabaseConfig(env)));
+
+      memoizedRunner = async <T>(
+        callback: (tx: HermesControlTransaction) => Promise<T>
+      ): Promise<T> => {
+        return withHermesControlRole(hermesDb, callback);
+      };
+    }
+    return memoizedRunner;
+  };
+
+  // 4. Resolve Hermes Subject Repository
+  const subjectRepository =
+    dependencies.subjectRepository ??
+    new PostgresHermesSubjectRepository({ roleRunner: getRoleRunner() });
+
+  // 5. Build or resolve Orchestrator
+  let orchestrator = dependencies.orchestrator;
+  let simulatedProvider = dependencies.simulatedProvider;
+
+  if (!orchestrator) {
+    const tx1Service =
+      dependencies.tx1Service ??
+      new PostgresWorkspaceTx1Service({
+        coordinator,
+        encryptionKey,
+        encryptionKeyVersion,
+        fingerprintSecret,
+        ...(now !== undefined ? { now } : {}),
+      });
+
+    if (!simulatedProvider) {
+      simulatedProvider = new SimulatedWorkspaceConversationProvider(
+        dependencies.providerOptions
+      );
+    }
+
+    let tx2Service = dependencies.tx2Service;
+    if (!tx2Service) {
+      const roleRunner = getRoleRunner();
+      const boundaryCoordinator = new PostgresHermesProviderBoundaryCoordinator({
+        roleRunner,
+        ...(now !== undefined ? { now } : {}),
+      });
+      const quotaCoordinator = new PostgresHermesQuotaCoordinator({
+        roleRunner,
+        ...(now !== undefined ? { now } : {}),
+      });
+
+      tx2Service = new PostgresWorkspaceTx2Service({
+        roleRunner,
+        boundaryCoordinator,
+        quotaCoordinator,
+        providerPort: simulatedProvider,
+        limits,
+        tokenSecret,
+        ...(now !== undefined ? { now } : {}),
+      });
+    }
+
+    const tx3Service =
+      dependencies.tx3Service ??
+      new PostgresWorkspaceTx3Service({
+        coordinator,
+        encryptionKey,
+        encryptionKeyVersion,
+        tokenSecret,
+        ...(now !== undefined ? { now } : {}),
+      });
+
+    orchestrator = new PostgresWorkspaceConversationOrchestrator({
+      tx1Service,
+      tx2Service,
+      tx3Service,
+      coordinator,
+      encryptionKey,
+      encryptionKeyVersion,
+      ...(dependencies.contextLimits !== undefined
+        ? { contextLimits: dependencies.contextLimits }
+        : {}),
+      ...(now !== undefined ? { now } : {}),
+    });
+  } else if (!simulatedProvider) {
+    simulatedProvider = new SimulatedWorkspaceConversationProvider(
+      dependencies.providerOptions
+    );
+  }
+
+  return {
+    orchestrator,
+    subjectRepository,
+    simulatedProvider,
+  };
+}
