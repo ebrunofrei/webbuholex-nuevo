@@ -326,7 +326,7 @@ async function executeAuthAndRuntimeGate(
   try {
     const subjectRes =
       await runtime.subjectRepository.resolveOrCreateSubject(identity);
-    if (subjectRes.kind !== "resolved") {
+    if (subjectRes.kind === "unavailable") {
       return {
         ok: false,
         response: errorResponse(
