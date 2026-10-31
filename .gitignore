@@ -15,6 +15,7 @@ coverage/
 
 # Additional required exclusions
 out/
+tests/e2e/artifacts/
 .env.*
 .DS_Store
 Thumbs.db
