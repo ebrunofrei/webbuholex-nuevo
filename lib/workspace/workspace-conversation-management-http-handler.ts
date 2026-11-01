@@ -445,12 +445,12 @@ export function createWorkspaceConversationsCollectionHandler(
         );
       }
 
-      const { projectId } = parseResult.data;
+      const scope = parseResult.data;
 
       try {
         const createResult = await runtime.managementService.createConversation(
           subjectId,
-          projectId
+          scope
         );
 
         if (createResult.kind === "project_not_found") {
@@ -497,7 +497,17 @@ export function createWorkspaceConversationsCollectionHandler(
       );
     }
 
+    if (requestUrl.searchParams.has("subjectId")) {
+      return errorResponse(
+        400,
+        "invalid_input",
+        "No está permitido especificar subjectId desde el cliente.",
+        responseHeaders
+      );
+    }
+
     const rawParams = {
+      scopeKind: requestUrl.searchParams.get("scopeKind") ?? undefined,
       projectId: requestUrl.searchParams.get("projectId") ?? undefined,
       limit: requestUrl.searchParams.get("limit") ?? undefined,
       cursor: requestUrl.searchParams.get("cursor") ?? undefined,
@@ -514,13 +524,13 @@ export function createWorkspaceConversationsCollectionHandler(
       );
     }
 
-    const { projectId, limit, cursor } = parseResult.data;
+    const query = parseResult.data;
 
     try {
       const listResult = await runtime.managementService.listConversations(
         subjectId,
-        projectId,
-        { limit, cursor }
+        query,
+        { limit: query.limit, cursor: query.cursor }
       );
 
       if (listResult.kind === "project_not_found") {
@@ -688,6 +698,15 @@ export function createWorkspaceConversationMessagesHandler(
         400,
         "invalid_input",
         "URL de solicitud no válida.",
+        responseHeaders
+      );
+    }
+
+    if (requestUrl.searchParams.has("subjectId")) {
+      return errorResponse(
+        400,
+        "invalid_input",
+        "No está permitido especificar subjectId desde el cliente.",
         responseHeaders
       );
     }

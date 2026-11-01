@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
@@ -33,7 +34,6 @@ import {
 import {
   encodeConversationsCursor,
   decodeConversationsCursor,
-  type DecryptedWorkspaceMessage,
 } from "@/lib/schemas/workspace-conversation-management";
 
 const VALID_SUBJECT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -86,38 +86,282 @@ function makeJsonRequest(
   return new Request(url, init);
 }
 
-interface HttpResponseBody {
-  readonly ok: boolean;
-  readonly data?: {
-    readonly conversation?: {
-      readonly id: string;
-      readonly projectId: string | null;
-      readonly scopeKind: string;
-      readonly lastTurnSequence: number;
-      readonly lifecycleStatus: string;
-      readonly createdAt: string;
-      readonly updatedAt: string;
-    };
-    readonly items?: readonly unknown[];
-    readonly nextCursor?: string | number | null;
-    readonly hasMore?: boolean;
-  };
-  readonly error?: {
-    readonly code: string;
-    readonly message: string;
-  };
+export const httpConversationGeneralSchema = z
+  .object({
+    id: z.string().uuid(),
+    scopeKind: z.literal("general"),
+    projectId: z.null(),
+    lastTurnSequence: z.number().int().nonnegative(),
+    lifecycleStatus: z.enum(["active", "archived", "deleted"]),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+export const httpConversationProjectSchema = z
+  .object({
+    id: z.string().uuid(),
+    scopeKind: z.literal("project"),
+    projectId: z.string().uuid(),
+    lastTurnSequence: z.number().int().nonnegative(),
+    lifecycleStatus: z.enum(["active", "archived", "deleted"]),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+export const httpConversationSummaryItemSchema = z.discriminatedUnion("scopeKind", [
+  httpConversationGeneralSchema,
+  httpConversationProjectSchema,
+]);
+
+export type HttpConversationSummaryItem = z.infer<typeof httpConversationSummaryItemSchema>;
+
+export const httpCitationSchema = z
+  .object({
+    title: z.string(),
+    documentNumber: z.string().optional(),
+    year: z.number().int().optional(),
+    source: z.string().optional(),
+    url: z.string().optional(),
+    excerpt: z.string().optional(),
+  })
+  .passthrough();
+
+export const httpUserMessageSchema = z
+  .object({
+    id: z.string().uuid(),
+    turnSequence: z.number().int().positive(),
+    messageRole: z.literal("user"),
+    content: z.string(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+
+export const httpAssistantMessageSchema = z
+  .object({
+    id: z.string().uuid(),
+    turnSequence: z.number().int().positive(),
+    messageRole: z.literal("assistant"),
+    content: z.string(),
+    response: z
+      .object({
+        assistantText: z.string(),
+        citations: z.array(httpCitationSchema).default([]),
+        providerModel: z
+          .object({
+            provider: z.string(),
+            model: z.string(),
+          })
+          .optional(),
+        usage: z
+          .object({
+            promptTokens: z.number().optional(),
+            completionTokens: z.number().optional(),
+            totalTokens: z.number().optional(),
+          })
+          .optional(),
+      })
+      .passthrough(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+
+export const httpDecryptedMessageSchema = z.discriminatedUnion("messageRole", [
+  httpUserMessageSchema,
+  httpAssistantMessageSchema,
+]);
+
+export type HttpDecryptedWorkspaceMessage = z.infer<typeof httpDecryptedMessageSchema>;
+
+export const httpErrorSchema = z
+  .object({
+    code: z.string().min(1),
+    message: z.string(),
+  })
+  .strict();
+
+export const httpConversationListResponseBodySchema = z
+  .object({
+    ok: z.boolean(),
+    data: z
+      .object({
+        items: z.array(httpConversationSummaryItemSchema),
+        nextCursor: z.string().nullable(),
+        hasMore: z.boolean(),
+      })
+      .strict()
+      .optional(),
+    error: httpErrorSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (res) =>
+      res.ok
+        ? res.data !== undefined && res.error === undefined
+        : res.error !== undefined && res.data === undefined,
+    {
+      message:
+        "Conversation list response must have data (and no error) when ok=true, or error (and no data) when ok=false",
+    }
+  );
+
+export type HttpConversationListResponseBody = z.infer<
+  typeof httpConversationListResponseBodySchema
+>;
+
+export const httpMessagesListResponseBodySchema = z
+  .object({
+    ok: z.boolean(),
+    data: z
+      .object({
+        items: z.array(httpDecryptedMessageSchema),
+        nextCursor: z.number().int().positive().nullable(),
+        hasMore: z.boolean(),
+      })
+      .strict()
+      .optional(),
+    error: httpErrorSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (res) =>
+      res.ok
+        ? res.data !== undefined && res.error === undefined
+        : res.error !== undefined && res.data === undefined,
+    {
+      message:
+        "Messages list response must have data (and no error) when ok=true, or error (and no data) when ok=false",
+    }
+  );
+
+export type HttpMessagesListResponseBody = z.infer<
+  typeof httpMessagesListResponseBodySchema
+>;
+
+export const httpResponseBodySchema = z
+  .object({
+    ok: z.boolean(),
+    data: z
+      .object({
+        conversation: httpConversationSummaryItemSchema.optional(),
+        items: z
+          .array(
+            z.union([
+              httpConversationSummaryItemSchema,
+              httpDecryptedMessageSchema,
+            ])
+          )
+          .optional(),
+        nextCursor: z.union([z.string(), z.number()]).nullable().optional(),
+        hasMore: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    error: httpErrorSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (res) =>
+      res.ok
+        ? res.error === undefined
+        : res.error !== undefined && res.data === undefined,
+    {
+      message:
+        "HTTP response must have no error when ok=true, and must have error (and no data) when ok=false",
+    }
+  );
+
+export type HttpResponseBody = z.infer<typeof httpResponseBodySchema>;
+
+export function isHttpResponseBody(val: unknown): val is HttpResponseBody {
+  return httpResponseBodySchema.safeParse(val).success;
 }
 
-async function parseResponseBody(response: Response): Promise<HttpResponseBody> {
+export function isHttpConversationListResponseBody(
+  val: unknown
+): val is HttpConversationListResponseBody {
+  return httpConversationListResponseBodySchema.safeParse(val).success;
+}
+
+export function isHttpMessagesListResponseBody(
+  val: unknown
+): val is HttpMessagesListResponseBody {
+  return httpMessagesListResponseBodySchema.safeParse(val).success;
+}
+
+export async function parseResponseBody(response: Response): Promise<HttpResponseBody> {
   const json: unknown = await response.json();
-  return json as HttpResponseBody;
+  const parsed = httpResponseBodySchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(`Invalid response JSON structure: ${parsed.error.message}`);
+  }
+  return parsed.data;
+}
+
+export async function parseConversationsListResponse(
+  response: Response
+): Promise<HttpConversationListResponseBody> {
+  const json: unknown = await response.json();
+  const parsed = httpConversationListResponseBodySchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid conversations list response JSON structure: ${parsed.error.message}`
+    );
+  }
+  return parsed.data;
+}
+
+export async function parseMessagesListResponse(
+  response: Response
+): Promise<HttpMessagesListResponseBody> {
+  const json: unknown = await response.json();
+  const parsed = httpMessagesListResponseBodySchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid messages list response JSON structure: ${parsed.error.message}`
+    );
+  }
+  return parsed.data;
 }
 
 const defaultMockService: WorkspaceConversationManagementService = {
-  async createConversation() {
+  async createConversation(_subId, scope) {
+    if (typeof scope === "object" && scope.scopeKind === "general") {
+      return {
+        kind: "success",
+        conversation: {
+          id: "33333333-3333-4333-8333-333333333333",
+          scopeKind: "general",
+          projectId: null,
+          lastTurnSequence: 0,
+          lifecycleStatus: "active",
+          createdAt: "2026-10-30T10:00:00.000Z",
+          updatedAt: "2026-10-30T10:00:00.000Z",
+        },
+      };
+    }
     return { kind: "project_not_found" };
   },
-  async listConversations() {
+  async listConversations(_subId, scope) {
+    if (typeof scope === "object" && scope.scopeKind === "general") {
+      return {
+        kind: "success",
+        items: [
+          {
+            id: "33333333-3333-4333-8333-333333333333",
+            scopeKind: "general",
+            projectId: null,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:00:00.000Z",
+            updatedAt: "2026-10-30T10:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
     return { kind: "success", items: [], nextCursor: null, hasMore: false };
   },
   async getConversation() {
@@ -253,18 +497,68 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
       expect(body.error?.code).toBe("payload_too_large");
     });
 
-    it("G. rechaza intento de suplantar subjectId en el payload con HTTP 400", async () => {
+    it("G. rechaza intento de suplantar subjectId y propiedades desconocidas con HTTP 400", async () => {
       const handler = createWorkspaceConversationsCollectionHandler(defaultMockDeps);
-      const res = await handler(
+
+      // 1. subjectId en POST proyecto
+      const resPostProjSubject = await handler(
         makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
           projectId: VALID_PROJECT_A1,
           subjectId: VALID_SUBJECT_B,
         })
       );
-      expect(res.status).toBe(400);
-      const body = await parseResponseBody(res);
-      expect(body.ok).toBe(false);
-      expect(body.error?.code).toBe("invalid_input");
+      expect(resPostProjSubject.status).toBe(400);
+      const bodyPostProjSubject = await parseResponseBody(resPostProjSubject);
+      expect(bodyPostProjSubject.ok).toBe(false);
+      expect(bodyPostProjSubject.error?.code).toBe("invalid_input");
+
+      // 2. subjectId en POST general
+      const resPostGenSubject = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "general",
+          subjectId: VALID_SUBJECT_B,
+        })
+      );
+      expect(resPostGenSubject.status).toBe(400);
+      const bodyPostGenSubject = await parseResponseBody(resPostGenSubject);
+      expect(bodyPostGenSubject.ok).toBe(false);
+      expect(bodyPostGenSubject.error?.code).toBe("invalid_input");
+
+      // 3. subjectId en GET colecciones (search params)
+      const resGetSubject = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations?scopeKind=general&subjectId=${VALID_SUBJECT_B}`,
+          "GET"
+        )
+      );
+      expect(resGetSubject.status).toBe(400);
+      const bodyGetSubject = await parseResponseBody(resGetSubject);
+      expect(bodyGetSubject.ok).toBe(false);
+      expect(bodyGetSubject.error?.code).toBe("invalid_input");
+
+      // 4. Propiedades desconocidas en POST general (.strict validation)
+      const resUnknownGeneral = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "general",
+          unknownAttribute: "malicious_payload",
+        })
+      );
+      expect(resUnknownGeneral.status).toBe(400);
+      const bodyUnknownGeneral = await parseResponseBody(resUnknownGeneral);
+      expect(bodyUnknownGeneral.ok).toBe(false);
+      expect(bodyUnknownGeneral.error?.code).toBe("invalid_input");
+
+      // 5. Propiedades desconocidas en POST proyecto (.strict validation)
+      const resUnknownProject = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          projectId: VALID_PROJECT_A1,
+          unknownAttribute: "malicious_payload",
+        })
+      );
+      expect(resUnknownProject.status).toBe(400);
+      const bodyUnknownProject = await parseResponseBody(resUnknownProject);
+      expect(bodyUnknownProject.ok).toBe(false);
+      expect(bodyUnknownProject.error?.code).toBe("invalid_input");
     });
 
     it("H. rechaza projectId no UUID con HTTP 400", async () => {
@@ -353,6 +647,472 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
       const body = await parseResponseBody(res);
       expect(body.ok).toBe(false);
       expect(body.error?.code).toBe("invalid_input");
+    });
+
+    it("L. rechaza combinaciones de ámbito contradictorias en POST con HTTP 400 invalid_input", async () => {
+      const handler = createWorkspaceConversationsCollectionHandler(defaultMockDeps);
+
+      // GENERAL con projectId no nulo
+      const resGenWithProj = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "general",
+          projectId: VALID_PROJECT_A1,
+        })
+      );
+      expect(resGenWithProj.status).toBe(400);
+      const bodyGenWithProj = await parseResponseBody(resGenWithProj);
+      expect(bodyGenWithProj.ok).toBe(false);
+      expect(bodyGenWithProj.error?.code).toBe("invalid_input");
+
+      // PROJECT sin projectId
+      const resProjNoId = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "project",
+        })
+      );
+      expect(resProjNoId.status).toBe(400);
+      const bodyProjNoId = await parseResponseBody(resProjNoId);
+      expect(bodyProjNoId.ok).toBe(false);
+      expect(bodyProjNoId.error?.code).toBe("invalid_input");
+
+      // PROJECT con projectId null
+      const resProjNullId = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "project",
+          projectId: null,
+        })
+      );
+      expect(resProjNullId.status).toBe(400);
+
+      // Objeto vacío sin ámbito ni projectId
+      const resEmpty = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {})
+      );
+      expect(resEmpty.status).toBe(400);
+
+      // scopeKind inválido
+      const resInvalidScope = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "arbitrary_scope",
+        })
+      );
+      expect(resInvalidScope.status).toBe(400);
+    });
+
+    it("M. rechaza combinaciones de ámbito contradictorias en GET con HTTP 400 invalid_input", async () => {
+      const handler = createWorkspaceConversationsCollectionHandler(defaultMockDeps);
+
+      // GENERAL con projectId en consulta
+      const resGenWithProj = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations?scopeKind=general&projectId=${VALID_PROJECT_A1}`,
+          "GET"
+        )
+      );
+      expect(resGenWithProj.status).toBe(400);
+      const bodyGenWithProj = await parseResponseBody(resGenWithProj);
+      expect(bodyGenWithProj.ok).toBe(false);
+      expect(bodyGenWithProj.error?.code).toBe("invalid_input");
+
+      // PROJECT sin projectId en consulta
+      const resProjNoId = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=project", "GET")
+      );
+      expect(resProjNoId.status).toBe(400);
+      const bodyProjNoId = await parseResponseBody(resProjNoId);
+      expect(bodyProjNoId.ok).toBe(false);
+      expect(bodyProjNoId.error?.code).toBe("invalid_input");
+
+      // Consulta sin ámbito ni projectId (no debe hacer listado global ciego)
+      const resEmpty = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "GET")
+      );
+      expect(resEmpty.status).toBe(400);
+      const bodyEmpty = await parseResponseBody(resEmpty);
+      expect(bodyEmpty.ok).toBe(false);
+      expect(bodyEmpty.error?.code).toBe("invalid_input");
+
+      // scopeKind inválido
+      const resInvalidScope = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=invalid_scope", "GET")
+      );
+      expect(resInvalidScope.status).toBe(400);
+    });
+
+    it("N. permite creación de conversación de ámbito general en POST con HTTP 201", async () => {
+      const handler = createWorkspaceConversationsCollectionHandler(defaultMockDeps);
+
+      // Con scopeKind: "general"
+      const res1 = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "general",
+        })
+      );
+      expect(res1.status).toBe(201);
+      const body1 = await parseResponseBody(res1);
+      expect(body1.ok).toBe(true);
+      expect(body1.data?.conversation?.scopeKind).toBe("general");
+      expect(body1.data?.conversation?.projectId).toBeNull();
+
+      // Con scopeKind: "general" y projectId: null
+      const res2 = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+          scopeKind: "general",
+          projectId: null,
+        })
+      );
+      expect(res2.status).toBe(201);
+      const body2 = await parseResponseBody(res2);
+      expect(body2.ok).toBe(true);
+      expect(body2.data?.conversation?.scopeKind).toBe("general");
+      expect(body2.data?.conversation?.projectId).toBeNull();
+    });
+
+    it("O. permite listado de conversaciones de ámbito general en GET con HTTP 200", async () => {
+      const handler = createWorkspaceConversationsCollectionHandler(defaultMockDeps);
+
+      const res = await handler(
+        makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=general", "GET")
+      );
+      expect(res.status).toBe(200);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(Array.isArray(body.data?.items)).toBe(true);
+      expect(body.data?.items?.length).toBe(1);
+    });
+  });
+
+  describe("IB. Saneamiento y Validación Estricta de Type Guards de Respuesta (EVII-04-REVIEW-03)", () => {
+    it("valida respuestas HTTP genéricas con isHttpResponseBody y rechaza malformadas", () => {
+      // 1. Acepta respuesta exitosa válida con conversación de ámbito general
+      const validGeneralSuccess = {
+        ok: true,
+        data: {
+          conversation: {
+            id: "11111111-1111-4111-8111-111111111111",
+            scopeKind: "general",
+            projectId: null,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:00:00.000Z",
+            updatedAt: "2026-10-30T10:00:00.000Z",
+          },
+        },
+      };
+      expect(isHttpResponseBody(validGeneralSuccess)).toBe(true);
+
+      // 2. Acepta respuesta exitosa válida con conversación de proyecto
+      const validProjectSuccess = {
+        ok: true,
+        data: {
+          conversation: {
+            id: "11111111-1111-4111-8111-111111111111",
+            scopeKind: "project",
+            projectId: "22222222-2222-4222-8222-222222222222",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:00:00.000Z",
+            updatedAt: "2026-10-30T10:00:00.000Z",
+          },
+        },
+      };
+      expect(isHttpResponseBody(validProjectSuccess)).toBe(true);
+
+      // 3. Acepta respuesta de error válida
+      const validError = {
+        ok: false,
+        error: {
+          code: "unauthorized",
+          message: "No autorizado",
+        },
+      };
+      expect(isHttpResponseBody(validError)).toBe(true);
+
+      // 4. Rechaza cuando 'ok' no es booleano
+      expect(isHttpResponseBody({ ok: "true" })).toBe(false);
+      expect(isHttpResponseBody({ ok: 1 })).toBe(false);
+      expect(isHttpResponseBody({ ok: null })).toBe(false);
+
+      // 5. Rechaza cuando ok=false pero falta error o código de error es vacío
+      expect(isHttpResponseBody({ ok: false })).toBe(false);
+      expect(isHttpResponseBody({ ok: false, error: { code: "", message: "err" } })).toBe(false);
+
+      // 6. Rechaza cuando ok=false pero incluye data
+      expect(
+        isHttpResponseBody({
+          ok: false,
+          data: validGeneralSuccess.data,
+          error: { code: "invalid_input", message: "Error" },
+        })
+      ).toBe(false);
+
+      // 7. Rechaza cuando ok=true pero incluye error
+      expect(
+        isHttpResponseBody({
+          ok: true,
+          error: { code: "some_error", message: "Msg" },
+        })
+      ).toBe(false);
+
+      // 8. Rechaza conversación contradictoria: general con projectId
+      expect(
+        isHttpResponseBody({
+          ok: true,
+          data: {
+            conversation: {
+              ...validGeneralSuccess.data.conversation,
+              projectId: "22222222-2222-4222-8222-222222222222",
+            },
+          },
+        })
+      ).toBe(false);
+
+      // 9. Rechaza conversación contradictoria: project con projectId nulo
+      expect(
+        isHttpResponseBody({
+          ok: true,
+          data: {
+            conversation: {
+              ...validProjectSuccess.data.conversation,
+              projectId: null,
+            },
+          },
+        })
+      ).toBe(false);
+
+      // 10. Rechaza identificador no UUID o lifecycleStatus inválido
+      expect(
+        isHttpResponseBody({
+          ok: true,
+          data: {
+            conversation: {
+              ...validGeneralSuccess.data.conversation,
+              id: "not-a-uuid",
+            },
+          },
+        })
+      ).toBe(false);
+
+      expect(
+        isHttpResponseBody({
+          ok: true,
+          data: {
+            conversation: {
+              ...validGeneralSuccess.data.conversation,
+              lifecycleStatus: "unknown_status",
+            },
+          },
+        })
+      ).toBe(false);
+    });
+
+    it("valida listado de conversaciones con isHttpConversationListResponseBody y rechaza malformadas", () => {
+      // 1. Acepta listado válido con ítems de ámbito general y de proyecto
+      const validList = {
+        ok: true,
+        data: {
+          items: [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              scopeKind: "general",
+              projectId: null,
+              lastTurnSequence: 0,
+              lifecycleStatus: "active",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T10:00:00.000Z",
+            },
+            {
+              id: "22222222-2222-4222-8222-222222222222",
+              scopeKind: "project",
+              projectId: "33333333-3333-4333-8333-333333333333",
+              lastTurnSequence: 1,
+              lifecycleStatus: "archived",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T10:00:00.000Z",
+            },
+          ],
+          nextCursor: "cursor_base64_example",
+          hasMore: true,
+        },
+      };
+      expect(isHttpConversationListResponseBody(validList)).toBe(true);
+
+      // 2. Rechaza cuando ok=true pero falta data
+      expect(isHttpConversationListResponseBody({ ok: true })).toBe(false);
+
+      // 3. Rechaza cuando items no es un arreglo
+      expect(
+        isHttpConversationListResponseBody({
+          ok: true,
+          data: {
+            items: "not-an-array",
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+
+      // 4. Rechaza cuando un ítem tiene scope general con projectId no nulo
+      expect(
+        isHttpConversationListResponseBody({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: "11111111-1111-4111-8111-111111111111",
+                scopeKind: "general",
+                projectId: "22222222-2222-4222-8222-222222222222",
+                lastTurnSequence: 0,
+                lifecycleStatus: "active",
+                createdAt: "2026-10-30T10:00:00.000Z",
+                updatedAt: "2026-10-30T10:00:00.000Z",
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+
+      // 5. Rechaza cuando hasMore falta o no es booleano
+      expect(
+        isHttpConversationListResponseBody({
+          ok: true,
+          data: {
+            items: [],
+            nextCursor: null,
+          },
+        })
+      ).toBe(false);
+
+      // 6. Rechaza cuando nextCursor no es string ni null (ej. número en conversaciones)
+      expect(
+        isHttpConversationListResponseBody({
+          ok: true,
+          data: {
+            items: [],
+            nextCursor: 12345,
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+    });
+
+    it("valida listado de mensajes con isHttpMessagesListResponseBody y rechaza malformadas", () => {
+      // 1. Acepta listado válido de mensajes (user y assistant)
+      const validMessages = {
+        ok: true,
+        data: {
+          items: [
+            {
+              id: "11111111-1111-4111-8111-111111111111",
+              turnSequence: 1,
+              messageRole: "user",
+              content: "¿Cuál es el plazo?",
+              createdAt: "2026-10-30T10:00:00.000Z",
+            },
+            {
+              id: "22222222-2222-4222-8222-222222222222",
+              turnSequence: 2,
+              messageRole: "assistant",
+              content: "El plazo es de 10 días.",
+              response: {
+                assistantText: "El plazo es de 10 días.",
+                citations: [],
+              },
+              createdAt: "2026-10-30T10:00:05.000Z",
+            },
+          ],
+          nextCursor: 2,
+          hasMore: false,
+        },
+      };
+      expect(isHttpMessagesListResponseBody(validMessages)).toBe(true);
+
+      // 2. Rechaza cuando ok=true pero falta data
+      expect(isHttpMessagesListResponseBody({ ok: true })).toBe(false);
+
+      // 3. Rechaza mensaje con rol desconocido
+      expect(
+        isHttpMessagesListResponseBody({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: "11111111-1111-4111-8111-111111111111",
+                turnSequence: 1,
+                messageRole: "system",
+                content: "System prompt",
+                createdAt: "2026-10-30T10:00:00.000Z",
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+
+      // 4. Rechaza turnSequence no positivo
+      expect(
+        isHttpMessagesListResponseBody({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: "11111111-1111-4111-8111-111111111111",
+                turnSequence: 0,
+                messageRole: "user",
+                content: "Test",
+                createdAt: "2026-10-30T10:00:00.000Z",
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+
+      // 5. Rechaza cuando nextCursor es string en mensajes (debe ser número positivo o null)
+      expect(
+        isHttpMessagesListResponseBody({
+          ok: true,
+          data: {
+            items: [],
+            nextCursor: "string_cursor",
+            hasMore: false,
+          },
+        })
+      ).toBe(false);
+    });
+
+    it("parseConversationsListResponse y parseMessagesListResponse lanzan error ante respuestas malformadas", async () => {
+      // Objeto malformado sin 'data'
+      const malformedResponse1 = new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+      await expect(parseConversationsListResponse(malformedResponse1)).rejects.toThrow(
+        /Invalid conversations list response JSON/i
+      );
+
+      // Objeto malformado con items corruptos en mensajes
+      const malformedResponse2 = new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            items: [{ messageRole: "invalid_role" }],
+            nextCursor: null,
+            hasMore: false,
+          },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }
+      );
+      await expect(parseMessagesListResponse(malformedResponse2)).rejects.toThrow(
+        /Invalid messages list response JSON/i
+      );
     });
   });
 
@@ -603,10 +1363,10 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
             makeJsonRequest(`https://www.buholex.com/api/workspace/conversations?projectId=${physProjA1}`, "GET")
           );
           expect(resListA1.status).toBe(200);
-          const bodyListA1 = await parseResponseBody(resListA1);
-          expect(bodyListA1.ok).toBe(true);
-          expect(bodyListA1.data?.items?.length).toBe(2);
-          const listedItems = (bodyListA1.data?.items ?? []) as Array<{ id: string }>;
+          const listA1Parsed = await parseConversationsListResponse(resListA1);
+          expect(listA1Parsed.ok).toBe(true);
+          expect(listA1Parsed.data?.items?.length).toBe(2);
+          const listedItems = listA1Parsed.data?.items ?? [];
           const listedIds = listedItems.map((item) => item.id);
           expect(listedIds).toContain(createdConvIdA1);
           expect(listedIds).toContain(createdConvIdA2);
@@ -625,10 +1385,10 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
             makeJsonRequest(`https://www.buholex.com/api/workspace/conversations?projectId=${physProjA1}&limit=1`, "GET")
           );
           expect(resPage1.status).toBe(200);
-          const bodyPage1 = await parseResponseBody(resPage1);
-          expect(bodyPage1.data?.items?.length).toBe(1);
-          expect(bodyPage1.data?.hasMore).toBe(true);
-          const cursor1 = bodyPage1.data?.nextCursor;
+          const page1Parsed = await parseConversationsListResponse(resPage1);
+          expect(page1Parsed.data?.items?.length).toBe(1);
+          expect(page1Parsed.data?.hasMore).toBe(true);
+          const cursor1 = page1Parsed.data?.nextCursor;
           expect(typeof cursor1).toBe("string");
 
           // Query page 2 with cursor
@@ -639,14 +1399,14 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
             )
           );
           expect(resPage2.status).toBe(200);
-          const bodyPage2 = await parseResponseBody(resPage2);
-          expect(bodyPage2.data?.items?.length).toBe(1);
-          const page1Items = (bodyPage1.data?.items ?? []) as Array<{ id: string }>;
-          const page2Items = (bodyPage2.data?.items ?? []) as Array<{ id: string }>;
+          const page2Parsed = await parseConversationsListResponse(resPage2);
+          expect(page2Parsed.data?.items?.length).toBe(1);
+          const page1Items = page1Parsed.data?.items ?? [];
+          const page2Items = page2Parsed.data?.items ?? [];
           const item1Id = page1Items[0]?.id;
           const item2Id = page2Items[0]?.id;
           expect(item1Id).not.toBe(item2Id); // No duplicates
-          expect(bodyPage2.data?.hasMore).toBe(false);
+          expect(page2Parsed.data?.hasMore).toBe(false);
 
           // -----------------------------------------------------------------
           // VERIFICACIÓN 6 & 18: Detalle owner-scoped y 404 para conversación ajena
@@ -769,11 +1529,11 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
             { params: { conversationId: createdConvIdA1 as string } }
           );
           expect(resMessages.status).toBe(200);
-          const bodyMessages = await parseResponseBody(resMessages);
-          expect(bodyMessages.ok).toBe(true);
-          expect(bodyMessages.data?.items?.length).toBe(3);
+          const messagesParsed = await parseMessagesListResponse(resMessages);
+          expect(messagesParsed.ok).toBe(true);
+          expect(messagesParsed.data?.items?.length).toBe(3);
 
-          const items = (bodyMessages.data?.items ?? []) as Array<DecryptedWorkspaceMessage>;
+          const items = messagesParsed.data?.items ?? [];
           const item0 = items[0];
           const item1 = items[1];
           const item2 = items[2];
@@ -966,7 +1726,7 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
           }
 
           // Verify no secrets in HTTP response
-          const serializedResponse = JSON.stringify(bodyMessages);
+          const serializedResponse = JSON.stringify(messagesParsed);
           expect(serializedResponse).not.toContain("0123456789abcdef");
           expect(serializedResponse).not.toContain("test_super_secret");
 
@@ -982,6 +1742,261 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
             SELECT count(*) FROM hermes_control.subject_quota_usage
           `;
           expect(Number(quotaRows[0]?.count)).toBe(0);
+
+          // -----------------------------------------------------------------
+          // VERIFICACIÓN 25: Conversaciones de ámbito GENERAL en PostgreSQL Físico
+          // -----------------------------------------------------------------
+          // 1. Creación autenticada de conversación general (sin projectId)
+          const resCreateGen1 = await bundleA.collectionHandler(
+            makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+              scopeKind: "general",
+            })
+          );
+          expect(resCreateGen1.status).toBe(201);
+          const bodyCreateGen1 = await parseResponseBody(resCreateGen1);
+          expect(bodyCreateGen1.ok).toBe(true);
+          expect(bodyCreateGen1.data?.conversation?.scopeKind).toBe("general");
+          expect(bodyCreateGen1.data?.conversation?.projectId).toBeNull();
+          expect(bodyCreateGen1.data?.conversation?.lastTurnSequence).toBe(0);
+          expect(bodyCreateGen1.data?.conversation?.lifecycleStatus).toBe("active");
+          const createdGenConvId1 = bodyCreateGen1.data?.conversation?.id;
+          expect(createdGenConvId1).toBeDefined();
+          if (!createdGenConvId1) throw new Error("Expected general conversation 1 id");
+
+          // Verificación física directa en tabla workspace_private.conversations
+          const dbGenConvs1 = await adminReserved`
+            SELECT id, subject_id, project_id, scope_kind, last_turn_sequence, lifecycle_status
+            FROM workspace_private.conversations
+            WHERE id = ${createdGenConvId1}
+          `;
+          expect(dbGenConvs1.length).toBe(1);
+          expect(dbGenConvs1[0]?.subject_id).toBe(physSubA);
+          expect(dbGenConvs1[0]?.project_id).toBeNull();
+          expect(dbGenConvs1[0]?.scope_kind).toBe("general");
+          expect(dbGenConvs1[0]?.last_turn_sequence).toBe(0);
+          expect(dbGenConvs1[0]?.lifecycle_status).toBe("active");
+
+          // 2. Creación con scopeKind: "general", projectId: null
+          const resCreateGen2 = await bundleA.collectionHandler(
+            makeJsonRequest("https://www.buholex.com/api/workspace/conversations", "POST", {
+              scopeKind: "general",
+              projectId: null,
+            })
+          );
+          expect(resCreateGen2.status).toBe(201);
+          const bodyCreateGen2 = await parseResponseBody(resCreateGen2);
+          const createdGenConvId2 = bodyCreateGen2.data?.conversation?.id;
+          expect(createdGenConvId2).toBeDefined();
+          if (!createdGenConvId2) throw new Error("Expected general conversation 2 id");
+
+          // 3. Recuperación de detalle por ID para conversación general
+          const resDetailGen = await bundleA.detailHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resDetailGen.status).toBe(200);
+          const bodyDetailGen = await parseResponseBody(resDetailGen);
+          expect(bodyDetailGen.data?.conversation?.id).toBe(createdGenConvId1);
+          expect(bodyDetailGen.data?.conversation?.scopeKind).toBe("general");
+          expect(bodyDetailGen.data?.conversation?.projectId).toBeNull();
+
+          // Aislamiento cross-subject: Sujeto B intenta acceder a conversación general de Sujeto A -> 404
+          const resAlienGenDetail = await bundleB.detailHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resAlienGenDetail.status).toBe(404);
+          const bodyAlienGenDetail = await parseResponseBody(resAlienGenDetail);
+          expect(bodyAlienGenDetail.error?.code).toBe("conversation_not_found");
+
+          // 4. Listado owner-scoped de conversaciones generales (scopeKind=general)
+          const resListGen = await bundleA.collectionHandler(
+            makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=general", "GET")
+          );
+          expect(resListGen.status).toBe(200);
+          const listGenParsed = await parseConversationsListResponse(resListGen);
+          expect(listGenParsed.ok).toBe(true);
+          const genItems = listGenParsed.data?.items ?? [];
+          const genIds = genItems.map((it) => it.id);
+          expect(genIds).toContain(createdGenConvId1);
+          expect(genIds).toContain(createdGenConvId2);
+          for (const item of genItems) {
+            expect(item.scopeKind).toBe("general");
+            expect(item.projectId).toBeNull();
+          }
+
+          // Aislamiento cross-scope: La lista general NO debe incluir conversaciones de proyecto
+          expect(genIds).not.toContain(createdConvIdA1);
+          expect(genIds).not.toContain(createdConvIdA2);
+
+          // Aislamiento cross-scope inverso: La lista de proyecto NO debe incluir conversaciones generales
+          const resListProjCheck = await bundleA.collectionHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations?projectId=${physProjA1}`, "GET")
+          );
+          expect(resListProjCheck.status).toBe(200);
+          const listProjParsed = await parseConversationsListResponse(resListProjCheck);
+          const projCheckItems = listProjParsed.data?.items ?? [];
+          const projCheckIds = projCheckItems.map((it) => it.id);
+          expect(projCheckIds).toContain(createdConvIdA1);
+          expect(projCheckIds).not.toContain(createdGenConvId1);
+          expect(projCheckIds).not.toContain(createdGenConvId2);
+
+          // Aislamiento cross-subject en listado general: Sujeto B no ve las conversaciones generales de Sujeto A
+          const resListGenB = await bundleB.collectionHandler(
+            makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=general", "GET")
+          );
+          expect(resListGenB.status).toBe(200);
+          const listGenBParsed = await parseConversationsListResponse(resListGenB);
+          const genBItems = listGenBParsed.data?.items ?? [];
+          const genBIds = genBItems.map((it) => it.id);
+          expect(genBIds).not.toContain(createdGenConvId1);
+          expect(genBIds).not.toContain(createdGenConvId2);
+
+          // 5. Paginación keyset en conversaciones generales
+          const resPageGen1 = await bundleA.collectionHandler(
+            makeJsonRequest("https://www.buholex.com/api/workspace/conversations?scopeKind=general&limit=1", "GET")
+          );
+          expect(resPageGen1.status).toBe(200);
+          const pageGen1Parsed = await parseConversationsListResponse(resPageGen1);
+          expect(pageGen1Parsed.data?.items?.length).toBe(1);
+          expect(pageGen1Parsed.data?.hasMore).toBe(true);
+          const cursorGen1 = pageGen1Parsed.data?.nextCursor;
+          expect(typeof cursorGen1).toBe("string");
+
+          const resPageGen2 = await bundleA.collectionHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations?scopeKind=general&limit=1&cursor=${cursorGen1}`, "GET")
+          );
+          expect(resPageGen2.status).toBe(200);
+          const pageGen2Parsed = await parseConversationsListResponse(resPageGen2);
+          expect(pageGen2Parsed.data?.items?.length).toBe(1);
+          const pageGen1Id = pageGen1Parsed.data?.items?.[0]?.id;
+          const pageGen2Id = pageGen2Parsed.data?.items?.[0]?.id;
+          expect(pageGen1Id).not.toBe(pageGen2Id);
+
+          // 6. Mensajes y cifrado AES-256-GCM en conversación general
+          const genUserText = "¿Qué es una casación?";
+          const encryptedGenUser = encryptWorkspaceMessagePayload({
+            plaintext: genUserText,
+            key: testKey,
+            keyVersion: testKeyVersion,
+            aad: {
+              subjectId: physSubA,
+              conversationId: createdGenConvId1,
+              turnSequence: 1,
+              messageRole: "user",
+            },
+          });
+
+          await adminReserved`
+            INSERT INTO workspace_private.messages (
+              id, subject_id, conversation_id, turn_sequence, message_role,
+              lifecycle_status, key_version, algorithm, nonce, ciphertext, auth_tag
+            ) VALUES (
+              gen_random_uuid(), ${physSubA}, ${createdGenConvId1}, 1, 'user',
+              'active', ${testKeyVersion}, 'aes-256-gcm',
+              ${encryptedGenUser.nonce}, ${encryptedGenUser.ciphertext}, ${encryptedGenUser.authTag}
+            )
+          `;
+
+          await adminReserved`
+            UPDATE workspace_private.conversations
+            SET last_turn_sequence = 1
+            WHERE id = ${createdGenConvId1}
+          `;
+
+          const resGenMessages = await bundleA.messagesHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}/messages`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resGenMessages.status).toBe(200);
+          const genMessagesParsed = await parseMessagesListResponse(resGenMessages);
+          expect(genMessagesParsed.ok).toBe(true);
+          const genMessageItems = genMessagesParsed.data?.items ?? [];
+          expect(genMessageItems.length).toBe(1);
+          expect(genMessageItems[0]?.content).toBe(genUserText);
+          expect(genMessageItems[0]?.turnSequence).toBe(1);
+
+          // Aislamiento cross-subject en mensajes de conversación general
+          const resAlienGenMessages = await bundleB.messagesHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}/messages`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resAlienGenMessages.status).toBe(404);
+          const bodyAlienGenMessages = await parseResponseBody(resAlienGenMessages);
+          expect(bodyAlienGenMessages.error?.code).toBe("conversation_not_found");
+
+          // -----------------------------------------------------------------
+          // 7. Ejecución física completa TX1 -> TX2 -> TX3 en conversación GENERAL
+          // Exclusivamente con SimulatedWorkspaceConversationProvider (sin OpenAI ni NVIDIA)
+          // -----------------------------------------------------------------
+          const entitlementNow = new Date();
+          const pStart = new Date(entitlementNow.getTime() - 86400000).toISOString();
+          const pEnd = new Date(entitlementNow.getTime() + 86400000 * 29).toISOString();
+          await adminReserved`
+            INSERT INTO hermes_control.subject_entitlements (
+              subject_id, plan_tier, status, monthly_quota, period_start, period_end
+            ) VALUES (
+              ${physSubA}, 'pro', 'active', 50, ${pStart}, ${pEnd}
+            )
+          `;
+
+          const orchestratorTurnResult =
+            await conversationRuntime.orchestrator.processConversationMessage(
+              physSubA,
+              {
+                conversationId: createdGenConvId1,
+                messageText: "¿Cuál es el plazo de prescripción civil ordinario?",
+                idempotencyKey: "idem_general_phys_orchestrator_1",
+              }
+            );
+
+          expect(orchestratorTurnResult.kind).toBe("completed_success");
+          if (orchestratorTurnResult.kind !== "completed_success") {
+            throw new Error(`Expected completed_success, got: ${orchestratorTurnResult.kind}`);
+          }
+          expect(orchestratorTurnResult.isReplay).toBe(false);
+          expect(orchestratorTurnResult.userTurnSequence).toBe(2);
+          expect(orchestratorTurnResult.assistantTurnSequence).toBe(3);
+          expect(orchestratorTurnResult.quotaStatus).toBe("committed");
+          expect(orchestratorTurnResult.response.technicalMetadata?.simulated).toBe(true);
+
+          // Verificación de persistencia física e invariantes tras TX1 -> TX2 -> TX3
+          const dbGenConvAfterTurn = await adminReserved`
+            SELECT id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            FROM workspace_private.conversations
+            WHERE id = ${createdGenConvId1}
+          `;
+          expect(dbGenConvAfterTurn.length).toBe(1);
+          expect(dbGenConvAfterTurn[0]?.scope_kind).toBe("general");
+          expect(dbGenConvAfterTurn[0]?.project_id).toBeNull();
+          expect(dbGenConvAfterTurn[0]?.last_turn_sequence).toBe(3);
+          expect(dbGenConvAfterTurn[0]?.lifecycle_status).toBe("active");
+
+          // Verificación de operaciones de análisis registradas en hermes_control
+          const dbOps = await adminReserved`
+            SELECT count(*) FROM hermes_control.analysis_operations
+            WHERE id = ${orchestratorTurnResult.operationId}
+          `;
+          expect(Number(dbOps[0]?.count)).toBe(1);
+
+          // Verificación de recuperación y descifrado HTTP post TX1/TX2/TX3
+          const resGenMessagesPostTx = await bundleA.messagesHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}/messages`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resGenMessagesPostTx.status).toBe(200);
+          const genMessagesPostTxParsed = await parseMessagesListResponse(resGenMessagesPostTx);
+          expect(genMessagesPostTxParsed.ok).toBe(true);
+          const postTxItems = genMessagesPostTxParsed.data?.items ?? [];
+          expect(postTxItems.length).toBe(3);
+          expect(postTxItems[0]?.turnSequence).toBe(1);
+          expect(postTxItems[0]?.messageRole).toBe("user");
+          expect(postTxItems[0]?.content).toBe(genUserText);
+          expect(postTxItems[1]?.turnSequence).toBe(2);
+          expect(postTxItems[1]?.messageRole).toBe("user");
+          expect(postTxItems[1]?.content).toBe("¿Cuál es el plazo de prescripción civil ordinario?");
+          expect(postTxItems[2]?.turnSequence).toBe(3);
+          expect(postTxItems[2]?.messageRole).toBe("assistant");
         } finally {
           try {
             await adminReserved.unsafe(`

@@ -1,23 +1,88 @@
 import { z } from "zod";
 import type { WorkspaceAssistantResponseContent } from "@/lib/workspace/workspace-conversation-orchestrator-types";
+import type { WorkspaceConversationScopeContract } from "@/database/schema/workspace-private";
 
-export const createWorkspaceConversationSchema = z.object({
-  projectId: z.string().uuid("El identificador de proyecto debe ser un UUID válido."),
-});
+export const createWorkspaceConversationSchema = z
+  .union([
+    z
+      .object({
+        scopeKind: z.literal("general"),
+        projectId: z.null().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        scopeKind: z.literal("project").optional(),
+        projectId: z.string().uuid("El identificador de proyecto debe ser un UUID válido."),
+      })
+      .strict(),
+  ])
+  .transform((val): WorkspaceConversationScopeContract => {
+    if (val.scopeKind === "general") {
+      return {
+        scopeKind: "general",
+        projectId: null,
+      };
+    }
+    return {
+      scopeKind: "project",
+      projectId: val.projectId,
+    };
+  });
 
-export type CreateWorkspaceConversationInput = z.infer<
+export type CreateWorkspaceConversationInput = z.input<
   typeof createWorkspaceConversationSchema
 >;
 
-export const listWorkspaceConversationsQuerySchema = z.object({
-  projectId: z.string().uuid("El identificador de proyecto debe ser un UUID válido."),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-  cursor: z.string().trim().min(1).optional(),
-});
-
-export type ListWorkspaceConversationsQuery = z.infer<
-  typeof listWorkspaceConversationsQuerySchema
+export type CreateWorkspaceConversationResolved = z.output<
+  typeof createWorkspaceConversationSchema
 >;
+
+export type ListWorkspaceConversationsQuery =
+  | {
+      readonly scopeKind: "general";
+      readonly projectId: null;
+      readonly limit: number;
+      readonly cursor?: string | undefined;
+    }
+  | {
+      readonly scopeKind: "project";
+      readonly projectId: string;
+      readonly limit: number;
+      readonly cursor?: string | undefined;
+    };
+
+export const listWorkspaceConversationsQuerySchema = z
+  .union([
+    z.object({
+      scopeKind: z.literal("general"),
+      projectId: z.undefined().optional(),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      cursor: z.string().trim().min(1).optional(),
+    }),
+    z.object({
+      scopeKind: z.literal("project").optional(),
+      projectId: z.string().uuid("El identificador de proyecto debe ser un UUID válido."),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      cursor: z.string().trim().min(1).optional(),
+    }),
+  ])
+  .transform((val): ListWorkspaceConversationsQuery => {
+    if (val.scopeKind === "general") {
+      return {
+        scopeKind: "general",
+        projectId: null,
+        limit: val.limit,
+        cursor: val.cursor,
+      };
+    }
+    return {
+      scopeKind: "project",
+      projectId: val.projectId,
+      limit: val.limit,
+      cursor: val.cursor,
+    };
+  });
 
 export const listWorkspaceMessagesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -84,25 +149,45 @@ export function decodeConversationsCursor(
   }
 }
 
-export interface WorkspaceConversationSummary {
-  readonly id: string;
-  readonly projectId: string;
-  readonly scopeKind: "project";
-  readonly lastTurnSequence: number;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
+export type WorkspaceConversationSummary =
+  | {
+      readonly id: string;
+      readonly projectId: null;
+      readonly scopeKind: "general";
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }
+  | {
+      readonly id: string;
+      readonly projectId: string;
+      readonly scopeKind: "project";
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    };
 
-export interface WorkspaceConversationDetail {
-  readonly id: string;
-  readonly projectId: string | null;
-  readonly scopeKind: "project" | "general";
-  readonly lastTurnSequence: number;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
+export type WorkspaceConversationDetail =
+  | {
+      readonly id: string;
+      readonly projectId: null;
+      readonly scopeKind: "general";
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }
+  | {
+      readonly id: string;
+      readonly projectId: string;
+      readonly scopeKind: "project";
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    };
 
 export interface DecryptedWorkspaceUserMessage {
   readonly id: string;

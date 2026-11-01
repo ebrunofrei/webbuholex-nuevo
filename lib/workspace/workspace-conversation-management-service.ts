@@ -1,8 +1,10 @@
-import { and, eq, or, lt, gt, desc, asc, sql } from "drizzle-orm";
+import { and, eq, or, lt, gt, desc, asc, isNull, sql } from "drizzle-orm";
 import {
   workspaceProjects,
   workspaceConversations,
   workspaceMessages,
+  isWorkspaceLifecycleStatus,
+  type WorkspaceConversationScopeContract,
 } from "@/database/schema/workspace-private";
 import {
   withWorkspacePrivateRole,
@@ -45,7 +47,7 @@ export interface PostgresWorkspaceConversationManagementServiceDependencies {
 export interface WorkspaceConversationManagementService {
   createConversation(
     subjectId: string,
-    projectId: string
+    scope: WorkspaceConversationScopeContract | string
   ): Promise<
     | { readonly kind: "success"; readonly conversation: WorkspaceConversationSummary }
     | { readonly kind: "project_not_found" }
@@ -53,7 +55,7 @@ export interface WorkspaceConversationManagementService {
 
   listConversations(
     subjectId: string,
-    projectId: string,
+    scope: WorkspaceConversationScopeContract | string,
     options: { readonly limit: number; readonly cursor?: string | undefined }
   ): Promise<
     | {
@@ -127,11 +129,70 @@ export class PostgresWorkspaceConversationManagementService
 
   async createConversation(
     subjectId: string,
-    projectId: string
+    scopeOrProjectId: WorkspaceConversationScopeContract | string
   ): Promise<
     | { readonly kind: "success"; readonly conversation: WorkspaceConversationSummary }
     | { readonly kind: "project_not_found" }
   > {
+    const scope: WorkspaceConversationScopeContract =
+      typeof scopeOrProjectId === "string"
+        ? { scopeKind: "project", projectId: scopeOrProjectId }
+        : scopeOrProjectId;
+
+    if (scope.scopeKind === "general") {
+      return await this.roleRunner(async (tx) => {
+        const insertedRows = await tx
+          .insert(workspaceConversations)
+          .values({
+            subjectId,
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          })
+          .returning({
+            id: workspaceConversations.id,
+            projectId: workspaceConversations.projectId,
+            scopeKind: workspaceConversations.scopeKind,
+            lastTurnSequence: workspaceConversations.lastTurnSequence,
+            lifecycleStatus: workspaceConversations.lifecycleStatus,
+            createdAt: workspaceConversations.createdAt,
+            updatedAt: workspaceConversations.updatedAt,
+          });
+
+        const row = insertedRows[0];
+        if (!row) {
+          throw new Error("unexpected_empty_inserted_conversation");
+        }
+
+        if (!isWorkspaceLifecycleStatus(row.lifecycleStatus)) {
+          throw new Error(
+            `Database invariant violation: invalid lifecycle_status '${String(row.lifecycleStatus)}' on conversation ${row.id}`
+          );
+        }
+
+        if (row.projectId !== null) {
+          throw new Error(
+            `Database invariant violation: general conversation ${row.id} persisted with non-null project_id`
+          );
+        }
+
+        return {
+          kind: "success",
+          conversation: {
+            id: row.id,
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: row.lastTurnSequence,
+            lifecycleStatus: row.lifecycleStatus,
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+          },
+        };
+      });
+    }
+
+    const projectId = scope.projectId;
     return await this.roleRunner(async (tx) => {
       // 1. Authoritative verification: Project must exist and belong to the subject
       const projectRows = await tx
@@ -175,6 +236,12 @@ export class PostgresWorkspaceConversationManagementService
         throw new Error("unexpected_empty_inserted_conversation");
       }
 
+      if (!isWorkspaceLifecycleStatus(row.lifecycleStatus)) {
+        throw new Error(
+          `Database invariant violation: invalid lifecycle_status '${String(row.lifecycleStatus)}' on conversation ${row.id}`
+        );
+      }
+
       return {
         kind: "success",
         conversation: {
@@ -182,7 +249,7 @@ export class PostgresWorkspaceConversationManagementService
           projectId: row.projectId,
           scopeKind: "project",
           lastTurnSequence: row.lastTurnSequence,
-          lifecycleStatus: row.lifecycleStatus as "active",
+          lifecycleStatus: row.lifecycleStatus,
           createdAt: row.createdAt.toISOString(),
           updatedAt: row.updatedAt.toISOString(),
         },
@@ -192,7 +259,7 @@ export class PostgresWorkspaceConversationManagementService
 
   async listConversations(
     subjectId: string,
-    projectId: string,
+    scopeOrProjectId: WorkspaceConversationScopeContract | string,
     options: { readonly limit: number; readonly cursor?: string | undefined }
   ): Promise<
     | {
@@ -204,46 +271,67 @@ export class PostgresWorkspaceConversationManagementService
     | { readonly kind: "project_not_found" }
     | { readonly kind: "invalid_cursor" }
   > {
-    return await this.roleRunner(async (tx) => {
-      // 1. Authoritative ownership verification of the project
-      const projectRows = await tx
-        .select({ id: workspaceProjects.id })
-        .from(workspaceProjects)
-        .where(
-          and(
-            eq(workspaceProjects.id, projectId),
-            eq(workspaceProjects.subjectId, subjectId),
-            eq(workspaceProjects.lifecycleStatus, "active")
-          )
-        )
-        .limit(1);
+    const scope: WorkspaceConversationScopeContract =
+      typeof scopeOrProjectId === "string"
+        ? { scopeKind: "project", projectId: scopeOrProjectId }
+        : scopeOrProjectId;
 
-      if (projectRows.length === 0) {
-        return { kind: "project_not_found" };
+    const limit = options.limit;
+    const cursor = options.cursor;
+
+    // 1. Shared cursor decoding and keyset predicate
+    let cursorCondition = undefined;
+    if (cursor) {
+      const decoded = decodeConversationsCursor(cursor);
+      if (!decoded) {
+        return { kind: "invalid_cursor" };
       }
+      const cursorDate = new Date(decoded.u);
+      cursorCondition = or(
+        lt(workspaceConversations.updatedAt, cursorDate),
+        and(
+          eq(workspaceConversations.updatedAt, cursorDate),
+          lt(workspaceConversations.id, decoded.id)
+        )
+      );
+    }
 
-      // 2. Handle optional cursor
-      let cursorCondition = undefined;
-      if (options.cursor) {
-        const decoded = decodeConversationsCursor(options.cursor);
-        if (!decoded) {
-          return { kind: "invalid_cursor" };
-        }
-        const cursorDate = new Date(decoded.u);
-        cursorCondition = or(
-          lt(workspaceConversations.updatedAt, cursorDate),
-          and(
-            eq(workspaceConversations.updatedAt, cursorDate),
-            lt(workspaceConversations.id, decoded.id)
+    return await this.roleRunner(async (tx) => {
+      // 2. Scope-specific authorization and predicate
+      let scopePredicate;
+      if (scope.scopeKind === "project") {
+        const projectRows = await tx
+          .select({ id: workspaceProjects.id })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, scope.projectId),
+              eq(workspaceProjects.subjectId, subjectId),
+              eq(workspaceProjects.lifecycleStatus, "active")
+            )
           )
+          .limit(1);
+
+        if (projectRows.length === 0) {
+          return { kind: "project_not_found" };
+        }
+
+        scopePredicate = and(
+          eq(workspaceConversations.scopeKind, "project"),
+          eq(workspaceConversations.projectId, scope.projectId)
+        );
+      } else {
+        scopePredicate = and(
+          eq(workspaceConversations.scopeKind, "general"),
+          isNull(workspaceConversations.projectId)
         );
       }
 
-      // 3. Query conversations with keyset pagination
+      // 3. Shared query execution with keyset pagination
       const baseWhere = and(
         eq(workspaceConversations.subjectId, subjectId),
-        eq(workspaceConversations.projectId, projectId),
         eq(workspaceConversations.lifecycleStatus, "active"),
+        scopePredicate,
         cursorCondition
       );
 
@@ -263,20 +351,57 @@ export class PostgresWorkspaceConversationManagementService
           desc(workspaceConversations.updatedAt),
           desc(workspaceConversations.id)
         )
-        .limit(options.limit + 1);
+        .limit(limit + 1);
 
-      const hasMore = rows.length > options.limit;
-      const targetRows = hasMore ? rows.slice(0, options.limit) : rows;
+      const hasMore = rows.length > limit;
+      const targetRows = hasMore ? rows.slice(0, limit) : rows;
 
-      const items: WorkspaceConversationSummary[] = targetRows.map((r) => ({
-        id: r.id,
-        projectId: r.projectId ?? projectId,
-        scopeKind: "project",
-        lastTurnSequence: r.lastTurnSequence,
-        lifecycleStatus: r.lifecycleStatus as "active" | "archived" | "deleted",
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      }));
+      // 4. Shared serialization with strict database invariant verification
+      const items: WorkspaceConversationSummary[] = targetRows.map((r) => {
+        if (!isWorkspaceLifecycleStatus(r.lifecycleStatus)) {
+          throw new Error(
+            `Database invariant violation: invalid lifecycle_status '${String(r.lifecycleStatus)}' on conversation ${r.id}`
+          );
+        }
+
+        if (r.scopeKind === "general") {
+          if (r.projectId !== null) {
+            throw new Error(
+              `Database invariant violation: general conversation ${r.id} has non-null project_id`
+            );
+          }
+          return {
+            id: r.id,
+            scopeKind: "general",
+            projectId: null,
+            lastTurnSequence: r.lastTurnSequence,
+            lifecycleStatus: r.lifecycleStatus,
+            createdAt: r.createdAt.toISOString(),
+            updatedAt: r.updatedAt.toISOString(),
+          };
+        }
+
+        if (r.scopeKind === "project") {
+          if (!r.projectId) {
+            throw new Error(
+              `Database invariant violation: project conversation ${r.id} has null project_id`
+            );
+          }
+          return {
+            id: r.id,
+            scopeKind: "project",
+            projectId: r.projectId,
+            lastTurnSequence: r.lastTurnSequence,
+            lifecycleStatus: r.lifecycleStatus,
+            createdAt: r.createdAt.toISOString(),
+            updatedAt: r.updatedAt.toISOString(),
+          };
+        }
+
+        throw new Error(
+          `Database invariant violation: invalid scope_kind '${String(r.scopeKind)}' on conversation ${r.id}`
+        );
+      });
 
       let nextCursor: string | null = null;
       if (hasMore && targetRows.length > 0) {
@@ -331,18 +456,55 @@ export class PostgresWorkspaceConversationManagementService
         return { kind: "conversation_not_found" };
       }
 
-      return {
-        kind: "success",
-        conversation: {
-          id: row.id,
-          projectId: row.projectId,
-          scopeKind: row.scopeKind as "project" | "general",
-          lastTurnSequence: row.lastTurnSequence,
-          lifecycleStatus: row.lifecycleStatus as "active" | "archived" | "deleted",
-          createdAt: row.createdAt.toISOString(),
-          updatedAt: row.updatedAt.toISOString(),
-        },
-      };
+      if (!isWorkspaceLifecycleStatus(row.lifecycleStatus)) {
+        throw new Error(
+          `Database invariant violation: invalid lifecycle_status '${String(row.lifecycleStatus)}' on conversation ${row.id}`
+        );
+      }
+
+      if (row.scopeKind === "general") {
+        if (row.projectId !== null) {
+          throw new Error(
+            `Database invariant violation: general conversation ${row.id} has non-null project_id`
+          );
+        }
+        return {
+          kind: "success",
+          conversation: {
+            id: row.id,
+            scopeKind: "general",
+            projectId: null,
+            lastTurnSequence: row.lastTurnSequence,
+            lifecycleStatus: row.lifecycleStatus,
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+          },
+        };
+      }
+
+      if (row.scopeKind === "project") {
+        if (!row.projectId) {
+          throw new Error(
+            `Database invariant violation: project conversation ${row.id} has null project_id`
+          );
+        }
+        return {
+          kind: "success",
+          conversation: {
+            id: row.id,
+            scopeKind: "project",
+            projectId: row.projectId,
+            lastTurnSequence: row.lastTurnSequence,
+            lifecycleStatus: row.lifecycleStatus,
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+          },
+        };
+      }
+
+      throw new Error(
+        `Database invariant violation: invalid scope_kind '${String(row.scopeKind)}' on conversation ${row.id}`
+      );
     });
   }
 

@@ -15,15 +15,27 @@ export interface WorkspaceProjectSummaryDto {
   readonly updatedAt: string;
 }
 
-export interface WorkspaceConversationSummaryDto {
-  readonly id: string;
-  readonly projectId: string;
-  readonly scopeKind: "project";
-  readonly lastTurnSequence: number;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
+export type WorkspaceConversationSummaryDto =
+  | {
+      readonly id: string;
+      readonly scopeKind: "general";
+      readonly projectId: null;
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }
+  | {
+      readonly id: string;
+      readonly scopeKind: "project";
+      readonly projectId: string;
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    };
+
+export type WorkspaceConversationDetailDto = WorkspaceConversationSummaryDto;
 
 export interface WorkspaceAssistantCitationDto {
   readonly title: string;
