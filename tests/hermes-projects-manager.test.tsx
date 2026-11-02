@@ -70,7 +70,7 @@ describe("HermesProjectsManager Component", () => {
       expect(screen.getByText(/Activo/i)).toBeInTheDocument();
     });
 
-    const assistantLink = screen.getByRole("link", { name: /Abrir en Asistente/i });
+    const assistantLink = screen.getByRole("link", { name: /Abrir en MisharuDeep/i });
     expect(assistantLink).toHaveAttribute("href", "/app/asistente?projectId=proj-111");
   });
 

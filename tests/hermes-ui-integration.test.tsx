@@ -144,7 +144,7 @@ describe("Hermes End-to-End UI Integration Flow", () => {
       expect(screen.getByText("Demanda de amparo contra resolución judicial")).toBeInTheDocument();
     });
 
-    const openLink = screen.getByRole("link", { name: /Abrir en Asistente/i });
+    const openLink = screen.getByRole("link", { name: /Abrir en MisharuDeep/i });
     expect(openLink).toHaveAttribute("href", "/app/asistente?projectId=proj-e2e-1");
     unmount();
 
@@ -152,6 +152,7 @@ describe("Hermes End-to-End UI Integration Flow", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
+      expect(screen.getByText("MisharuDeep")).toBeInTheDocument();
       expect(screen.getByText(/Proyecto: Expediente Constitucional 2026/i)).toBeInTheDocument();
       expect(screen.getByText("Conversación iniciada")).toBeInTheDocument();
     });
@@ -190,7 +191,7 @@ describe("Hermes End-to-End UI Integration Flow", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText("Hermes — Asistente Jurídico")).toBeInTheDocument();
+      expect(screen.getByText("MisharuDeep")).toBeInTheDocument();
       expect(screen.getByText(/Esperando selección/i)).toBeInTheDocument();
     });
   });

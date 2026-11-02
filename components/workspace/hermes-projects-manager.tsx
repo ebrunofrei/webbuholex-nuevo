@@ -273,7 +273,7 @@ export function HermesProjectsManager() {
                     href={`/app/asistente?projectId=${encodeURIComponent(project.id)}`}
                     className={styles.openAssistantLink}
                   >
-                    Abrir en Asistente →
+                    Abrir en MisharuDeep →
                   </Link>
                 </div>
               </article>

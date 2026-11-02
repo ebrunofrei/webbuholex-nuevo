@@ -482,3 +482,56 @@
   max-width: 440px;
   line-height: 1.5;
 }
+
+/* Scope Selector Tabs */
+.scopeSelector {
+  display: flex;
+  background-color: #f3f4f6;
+  border-radius: 6px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.scopeTab {
+  flex: 1;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: none;
+  background: transparent;
+  color: var(--bl-muted, #4b5563);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  min-height: 32px;
+  text-align: center;
+}
+
+.scopeTab:hover:not(.activeScopeTab) {
+  color: var(--bl-ink, #102a2e);
+  background-color: rgba(255, 255, 255, 0.5);
+}
+
+.activeScopeTab {
+  background-color: #ffffff;
+  color: var(--bl-ink, #102a2e);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+@media (max-width: 640px) {
+  .chatHeader {
+    padding: 0.75rem 1rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+  .composerArea {
+    padding: 0.75rem 1rem;
+  }
+  .messagesScroll {
+    padding: 1rem 0.75rem;
+  }
+  .messageRow {
+    max-width: 95%;
+  }
+}

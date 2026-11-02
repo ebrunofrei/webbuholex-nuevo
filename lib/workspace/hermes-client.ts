@@ -26,6 +26,8 @@ import type {
   ListMessagesResponseData,
   HermesSendMessageSuccessData,
   SendConversationMessageInput,
+  FetchConversationsScope,
+  CreateConversationScopeInput,
 } from "./hermes-client-types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -204,7 +206,7 @@ export async function createHermesProject(input: {
 }
 
 export async function fetchHermesConversations(
-  projectId: string,
+  scopeOrProjectId: string | FetchConversationsScope,
   params?: {
     readonly limit?: number | undefined;
     readonly cursor?: string | undefined;
@@ -212,7 +214,14 @@ export async function fetchHermesConversations(
 ): Promise<HermesApiResponse<ListConversationsResponseData>> {
   try {
     const query = new URLSearchParams();
-    query.set("projectId", projectId);
+    if (typeof scopeOrProjectId === "string") {
+      query.set("projectId", scopeOrProjectId);
+    } else if (scopeOrProjectId.scopeKind === "general") {
+      query.set("scopeKind", "general");
+    } else {
+      query.set("projectId", scopeOrProjectId.projectId);
+    }
+
     if (params?.limit !== undefined) {
       query.set("limit", String(params.limit));
     }
@@ -240,16 +249,25 @@ export async function fetchHermesConversations(
       ok: false,
       error: {
         code: "network_error",
-        message: "Error de red al consultar las conversaciones del proyecto.",
+        message: "Error de red al consultar las conversaciones.",
       },
     };
   }
 }
 
 export async function createHermesConversation(
-  projectId: string
+  scopeOrProjectId: string | CreateConversationScopeInput
 ): Promise<HermesApiResponse<CreateConversationResponseData>> {
   try {
+    let payload: { scopeKind: "general" } | { scopeKind: "project"; projectId: string } | { projectId: string };
+    if (typeof scopeOrProjectId === "string") {
+      payload = { projectId: scopeOrProjectId };
+    } else if (scopeOrProjectId.scopeKind === "general") {
+      payload = { scopeKind: "general" };
+    } else {
+      payload = { scopeKind: "project", projectId: scopeOrProjectId.projectId };
+    }
+
     const response = await fetch("/api/workspace/conversations", {
       method: "POST",
       headers: {
@@ -257,7 +275,7 @@ export async function createHermesConversation(
         Accept: "application/json",
       },
       cache: "no-store",
-      body: JSON.stringify({ projectId }),
+      body: JSON.stringify(payload),
     });
 
     const json: unknown = await response.json().catch(() => null);

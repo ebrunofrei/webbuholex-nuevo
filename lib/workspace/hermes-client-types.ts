@@ -37,6 +37,14 @@ export type WorkspaceConversationSummaryDto =
 
 export type WorkspaceConversationDetailDto = WorkspaceConversationSummaryDto;
 
+export type FetchConversationsScope =
+  | { readonly scopeKind: "general" }
+  | { readonly scopeKind: "project"; readonly projectId: string };
+
+export type CreateConversationScopeInput =
+  | { readonly scopeKind: "general"; readonly projectId?: null | undefined }
+  | { readonly scopeKind?: "project" | undefined; readonly projectId: string };
+
 export interface WorkspaceAssistantCitationDto {
   readonly title: string;
   readonly documentNumber?: string | undefined;

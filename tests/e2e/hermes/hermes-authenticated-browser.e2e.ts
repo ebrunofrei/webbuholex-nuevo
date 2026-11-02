@@ -13,6 +13,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import postgres from "postgres";
 import { chromium, type Browser } from "playwright";
 import { loadE2EConfig } from "./config";
 import { createDisposableTestSubject, injectSsrCookiesIntoContext } from "./auth";
@@ -64,6 +65,8 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
   let subjectB: E2ETestSubject | null = null;
   let subjectIdA: string | null = null;
   let subjectIdB: string | null = null;
+  let genConvRecordA: { readonly id: string; readonly project_id: string | null } | null = null;
+  const sql = postgres(config.postgresUrl);
 
   try {
     // =========================================================================
@@ -128,6 +131,98 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     } else {
       recordResult("CONTROL_03_WORKSPACE_ACCESS_GRANTED", "FAIL", `Redirección inesperada a: ${pageA.url()}`);
       throw new Error(`Acceso fallido a /app para usuario autenticado: ${pageA.url()}`);
+    }
+
+    // =========================================================================
+    // CONTROL 03A: Usuario sin proyectos en /app/asistente y Conversación GENERAL
+    // =========================================================================
+    console.log("\n--- Control 3A: Usuario sin proyectos y Conversación GENERAL ---");
+    await pageA.goto(`${config.baseUrl}/app/asistente`);
+    await pageA.waitForLoadState("networkidle");
+
+    // Verificar ámbito General por defecto
+    const isGeneralTabActive = await pageA.locator("button[role='tab'][aria-selected='true']:has-text('General')").isVisible();
+    if (!isGeneralTabActive) {
+      throw new Error("El usuario sin proyectos debe iniciar por defecto en el ámbito General.");
+    }
+
+    // Crear conversación GENERAL con "+ Nueva"
+    const [createResponse] = await Promise.all([
+      pageA.waitForResponse((res) => res.url().includes("/api/workspace/conversations") && res.request().method() === "POST"),
+      pageA.click("button:has-text('+ Nueva')"),
+    ]);
+    if (createResponse.status() !== 201) {
+      throw new Error(`Fallo en creación de conversación general: status=${createResponse.status()}`);
+    }
+    await pageA.waitForTimeout(500);
+
+    // Resolver subjectIdA canónico e institucional de la base
+    const identityRowsA = await sql<{ readonly id: string }[]>`
+      SELECT id FROM hermes_control.subject_identities
+      WHERE provider = 'supabase' AND provider_subject_id = ${subjectA.goTrueId}
+      LIMIT 1
+    `;
+    if (!identityRowsA[0]) {
+      throw new Error("Identidad canónica de Usuario A no encontrada en hermes_control.subject_identities");
+    }
+    subjectIdA = identityRowsA[0].id;
+    db.registerAuthorizedTestSubject(subjectIdA);
+
+    // Verificar persistencia física: project_id IS NULL estricto
+    const genConvRows = await sql<{ readonly id: string; readonly project_id: string | null; readonly scope_kind: string; readonly subject_id: string }[]>`
+      SELECT id, project_id, scope_kind, subject_id
+      FROM workspace_private.conversations
+      WHERE subject_id = ${subjectIdA} AND project_id IS NULL
+      ORDER BY created_at DESC
+      LIMIT 1
+    `;
+    const foundGenConv = genConvRows[0];
+    if (!foundGenConv || foundGenConv.project_id !== null) {
+      throw new Error("Conversación general no persistida con project_id IS NULL en PostgreSQL.");
+    }
+    genConvRecordA = foundGenConv;
+
+    recordResult(
+      "CONTROL_03A_GENERAL_NO_PROJECT_CONVERSATION_CREATION",
+      "PASS",
+      `Conversación General ID: ${genConvRecordA.id}, project_id: NULL verificado en PostgreSQL para subject: ${subjectIdA}`
+    );
+
+    // =========================================================================
+    // CONTROL 03B: Mensaje GENERAL con Proveedor Simulado y Respuesta MisharuDeep
+    // =========================================================================
+    console.log("\n--- Control 3B: Mensaje GENERAL y Respuesta de Asistente ---");
+    await db.grantProEntitlement(subjectIdA);
+
+    const generalQuery = "¿Cuáles son las fuentes formales del derecho reconocidas en el sistema jurídico peruano?";
+    await pageA.fill("#hermes-message-input", generalQuery);
+    await pageA.click("button[type='submit']:has-text('Enviar consulta')");
+
+    await pageA.waitForSelector("article[aria-label='Mensaje de MisharuDeep']", { timeout: 20000 });
+    recordResult(
+      "CONTROL_03B_GENERAL_MESSAGE_AND_MISHARUDEEP_RESPONSE",
+      "PASS",
+      "Mensaje general procesado y respuesta de MisharuDeep visible en UI."
+    );
+
+    // =========================================================================
+    // CONTROL 03C: Historial GENERAL tras Reload
+    // =========================================================================
+    console.log("\n--- Control 3C: Historial GENERAL tras Reload ---");
+    await pageA.reload();
+    await pageA.waitForLoadState("networkidle");
+    await pageA.waitForSelector("article[aria-label='Mensaje de MisharuDeep']", { timeout: 10000 });
+
+    const restoredGenCount = await pageA.locator("article[aria-label^='Mensaje de']").count();
+    if (restoredGenCount >= 2) {
+      recordResult(
+        "CONTROL_03C_GENERAL_HISTORY_REHYDRATION",
+        "PASS",
+        `Historial general reconstruido desde DB cifrada: ${restoredGenCount} turnos recuperados tras reload.`
+      );
+    } else {
+      recordResult("CONTROL_03C_GENERAL_HISTORY_REHYDRATION", "FAIL", `Turnos insuficientes tras reload: ${restoredGenCount}`);
+      throw new Error("Fallo en rehidratación de conversación general.");
     }
 
     // =========================================================================
@@ -211,8 +306,8 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     await pageA.click("button[type='submit']:has-text('Enviar consulta')");
 
     // Esperar respuesta de asistente renderizada en el DOM
-    await pageA.waitForSelector("article[aria-label='Mensaje de Asistente Hermes']", { timeout: 20000 });
-    recordResult("CONTROL_07_HERMES_SIMULATED_RESPONSE", "PASS", "Respuesta de asistente Hermes renderizada en UI.");
+    await pageA.waitForSelector("article[aria-label='Mensaje de MisharuDeep'], article[aria-label='Mensaje de Asistente Hermes']", { timeout: 20000 });
+    recordResult("CONTROL_07_HERMES_SIMULATED_RESPONSE", "PASS", "Respuesta de asistente MisharuDeep renderizada en UI.");
 
     // Auditoría transaccional en PostgreSQL: TX1, TX2, TX3
     const messagesA = await db.findMessagesByConversationId(convRecordA.id);
@@ -258,7 +353,7 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     console.log("\n--- Control 9: Recuperación de Historial tras Recarga ---");
     await pageA.reload();
     await pageA.waitForLoadState("networkidle");
-    await pageA.waitForSelector("article[aria-label='Mensaje de Asistente Hermes']", { timeout: 10000 });
+    await pageA.waitForSelector("article[aria-label='Mensaje de MisharuDeep'], article[aria-label='Mensaje de Asistente Hermes']", { timeout: 10000 });
 
     const restoredCount = await pageA.locator("article[aria-label^='Mensaje de']").count();
     if (restoredCount >= 2) {
@@ -285,6 +380,83 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     }
 
     // =========================================================================
+    // CONTROL 10A: Alternancia GENERAL / PROJECT y Separación Estricta de Listados
+    // =========================================================================
+    console.log("\n--- Control 10A: Alternancia GENERAL / PROJECT y Separación Estricta ---");
+    // Cambiar a ámbito General
+    await pageA.click("button[role='tab']:has-text('General')");
+    await pageA.waitForSelector("ul[class*='conversationList'] button:has-text('General')", { timeout: 10000 });
+
+    // Verificar que solo se listen conversaciones generales en la lista lateral
+    const hasProjectLeakedIntoGeneral = await pageA.locator("ul[class*='conversationList'] button:has-text('Proyecto')").count();
+    if (hasProjectLeakedIntoGeneral > 0) {
+      throw new Error("Fuga de conversaciones de proyecto hacia el listado de ámbito General.");
+    }
+
+    // Regresar a ámbito Proyecto
+    await pageA.click("button[role='tab']:has-text('Proyecto')");
+    await pageA.waitForSelector("ul[class*='conversationList'] button:has-text('Proyecto')", { timeout: 10000 });
+
+    const hasGeneralLeakedIntoProject = await pageA.locator("ul[class*='conversationList'] button:has-text('General')").count();
+    if (hasGeneralLeakedIntoProject > 0) {
+      throw new Error("Fuga de conversaciones generales hacia el listado de ámbito Proyecto.");
+    }
+
+    recordResult(
+      "CONTROL_10A_SCOPE_SWITCH_AND_STRICT_LIST_ISOLATION",
+      "PASS",
+      "Separación estricta de listados comprobada: cero contaminación cruzada entre ámbitos General y Proyecto."
+    );
+
+    // =========================================================================
+    // CONTROL 10B: Preservación de Borrador y Política de Concurrencia
+    // =========================================================================
+    console.log("\n--- Control 10B: Preservación de Borrador y Concurrencia ---");
+    // 1. Escribir borrador en proyecto
+    const draftText = "Borrador de prueba para verificación de no contaminación";
+    await pageA.fill("#hermes-message-input", draftText);
+    const draftValueBefore = await pageA.inputValue("#hermes-message-input");
+
+    // Aserción explícita: El borrador debe existir en el campo antes de la navegación
+    if (draftValueBefore !== draftText || draftValueBefore.length === 0) {
+      throw new Error(
+        `Fallo de control: El borrador no se registró correctamente antes del cambio de ámbito (esperado='${draftText}', obtenido='${draftValueBefore}').`
+      );
+    }
+
+    // 2. Cambiar de ámbito descarta borrador no enviado conforme a la regla estricta
+    await pageA.click("button[role='tab']:has-text('General')");
+    await pageA.waitForTimeout(500);
+    const draftInGeneral = await pageA.inputValue("#hermes-message-input");
+
+    // Aserción explícita: El borrador NO debe transferirse al ámbito nuevo (falla si hay contaminación)
+    if (draftInGeneral !== "") {
+      throw new Error(
+        `Vulnerabilidad de contaminación de borrador: El borrador de Proyecto se filtró al ámbito General (encontrado='${draftInGeneral}').`
+      );
+    }
+
+    // 3. Regresar a Proyecto y verificar aislamiento tras descarte
+    await pageA.click("button[role='tab']:has-text('Proyecto')");
+    await pageA.waitForTimeout(500);
+    const draftAfterReturn = await pageA.inputValue("#hermes-message-input");
+
+    if (draftAfterReturn !== "") {
+      throw new Error(
+        `Fallo de aislamiento: El borrador descartado reapareció al alternar de ámbito (encontrado='${draftAfterReturn}').`
+      );
+    }
+
+    // Nota: El aislamiento de borradores en navegador se valida aquí físicamente;
+    // las condiciones de carrera por latencia de red y respuestas fuera de orden
+    // se validan de forma determinista con promesas controladas en tests/hermes-assistant-interface.test.tsx.
+    recordResult(
+      "CONTROL_10B_DRAFT_ISOLATION_AND_CONCURRENCY_POLICY",
+      "PASS",
+      `Aislamiento estricto de borrador comprobado en navegador (antes='${draftValueBefore}', en general='${draftInGeneral}', retorno='${draftAfterReturn}'). Cero contaminación de borradores entre ámbitos; cobertura de latencia asíncrona delegada a suite determinista.`
+    );
+
+    // =========================================================================
     // CONTROL 11: Aislamiento HTTP y Visual Estricto entre Usuarios A y B
     // =========================================================================
     console.log("\n--- Control 11: Aislamiento Estricto A/B ---");
@@ -308,6 +480,13 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     // 3. Verificación HTTP API: Conversación de A inaccesible para B (404/403)
     const apiConvRes = await pageB.request.get(`${config.baseUrl}/api/workspace/conversations/${convRecordA.id}`);
     const isConvForbidden = apiConvRes.status() === 404 || apiConvRes.status() === 403;
+
+    // 3b. Verificación HTTP API: Conversación General de A inaccesible para B (404/403)
+    let isGenConvForbidden = true;
+    if (genConvRecordA) {
+      const apiGenConvRes = await pageB.request.get(`${config.baseUrl}/api/workspace/conversations/${genConvRecordA.id}`);
+      isGenConvForbidden = apiGenConvRes.status() === 404 || apiGenConvRes.status() === 403;
+    }
 
     // 4. Verificación HTTP API: Mensajes de A inaccesibles para B (404/403)
     const apiMessagesRes = await pageB.request.get(
@@ -340,6 +519,7 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
       !isProjectAVisibleInB &&
       isProjectForbidden &&
       isConvForbidden &&
+      isGenConvForbidden &&
       isMessagesForbidden &&
       isProjectBForbiddenFromA &&
       subjectIdA !== subjectIdB
@@ -468,6 +648,7 @@ export async function runHermesAuthenticatedE2ESuite(): Promise<readonly Control
     }
 
     await db.close();
+    await sql.end();
 
     if (browser) {
       await browser.close();

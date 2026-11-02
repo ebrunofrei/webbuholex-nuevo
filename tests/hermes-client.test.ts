@@ -162,6 +162,23 @@ describe("Hermes Workspace Client", () => {
       );
     });
 
+    it("queries conversations with general scope", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        createJsonResponse({
+          ok: true,
+          data: { items: [], nextCursor: null, hasMore: false },
+        })
+      );
+      global.fetch = mockFetch;
+
+      await fetchHermesConversations({ scopeKind: "general" }, { limit: 20 });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        "/api/workspace/conversations?scopeKind=general&limit=20",
+        expect.anything()
+      );
+    });
+
     it("creates conversation with projectId payload", async () => {
       const mockFetch = vi.fn().mockResolvedValue(
         createJsonResponse(
@@ -194,6 +211,42 @@ describe("Hermes Workspace Client", () => {
         },
         cache: "no-store",
         body: JSON.stringify({ projectId: "proj-1" }),
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it("creates general conversation with scopeKind payload", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        createJsonResponse(
+          {
+            ok: true,
+            data: {
+              conversation: {
+                id: "conv-gen-1",
+                projectId: null,
+                scopeKind: "general",
+                lastTurnSequence: 0,
+                lifecycleStatus: "active",
+                createdAt: "2026-10-30T10:00:00Z",
+                updatedAt: "2026-10-30T10:00:00Z",
+              },
+            },
+          },
+          201
+        )
+      );
+      global.fetch = mockFetch;
+
+      const result = await createHermesConversation({ scopeKind: "general" });
+
+      expect(mockFetch).toHaveBeenCalledWith("/api/workspace/conversations", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        cache: "no-store",
+        body: JSON.stringify({ scopeKind: "general" }),
       });
       expect(result.ok).toBe(true);
     });
