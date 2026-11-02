@@ -43,7 +43,7 @@ export function JurisprudencePublicPage({ searchGateway, searchAction }: { reado
             onClick={() => setMode("analysis")}
             className={mode === "analysis" ? styles.modeSelectorBtnActive : styles.modeSelectorBtn}
           >
-            BÚHO ANALÍTICO
+            ANÁLISIS JURISPRUDENCIAL
           </button>
           <button
             type="button"

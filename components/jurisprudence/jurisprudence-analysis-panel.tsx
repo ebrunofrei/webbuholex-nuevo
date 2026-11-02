@@ -353,7 +353,7 @@ export function JurisprudenceAnalysisPanel({
       <section className={styles.analysisPanel} aria-labelledby="analysis-heading">
         <div className={styles.analysisHeader}>
           <p>ANÁLISIS ASISTIDO</p>
-          <h3 id="analysis-heading">Análisis jurisprudencial con Búho</h3>
+          <h3 id="analysis-heading">Análisis jurisprudencial</h3>
           <span>Inicia sesión para generar un análisis jurídico estructurado.</span>
         </div>
         <div className={styles.analysisActions}>
@@ -363,7 +363,7 @@ export function JurisprudenceAnalysisPanel({
             className={styles.primaryButton}
             onClick={handleAnonymousClick}
           >
-            Analizar con Búho
+            Iniciar análisis jurisprudencial
           </a>
         </div>
       </section>
@@ -377,7 +377,7 @@ export function JurisprudenceAnalysisPanel({
         <div className={styles.readyCard}>
           <div className={styles.analysisHeader}>
             <p>ANÁLISIS ASISTIDO</p>
-            <h3 id="analysis-heading">Iniciar análisis con Búho</h3>
+            <h3 id="analysis-heading">Iniciar análisis jurisprudencial</h3>
             <span>
               Sesión iniciada. Haz clic en el botón para comenzar el análisis asistido de esta resolución jurisprudencial.
             </span>
@@ -388,7 +388,7 @@ export function JurisprudenceAnalysisPanel({
               onClick={() => handleStartAnalysis({ isRetry: false })}
               className={styles.primaryButton}
             >
-              Iniciar análisis con Búho
+              Iniciar análisis jurisprudencial
             </button>
           </div>
         </div>
@@ -403,7 +403,7 @@ export function JurisprudenceAnalysisPanel({
         <div className={styles.loadingCard} role="status">
           <div className={styles.analysisHeader}>
             <p>ANÁLISIS ASISTIDO</p>
-            <h3 id="analysis-heading">Analizando resolución con Búho…</h3>
+            <h3 id="analysis-heading">Analizando resolución jurisprudencial…</h3>
             <span>
               Procesando fuentes documentales y contrastando citas verbatim en el texto judicial.
             </span>
@@ -428,7 +428,7 @@ export function JurisprudenceAnalysisPanel({
       <section className={styles.analysisPanel} aria-labelledby="analysis-heading">
         <div className={styles.analysisHeader}>
           <p>ANÁLISIS ASISTIDO</p>
-          <h3 id="analysis-heading">Análisis con Búho</h3>
+          <h3 id="analysis-heading">Análisis jurisprudencial</h3>
         </div>
         <JurisprudenceInterpretationView interpretation={uiState.interpretation} />
         <div className={styles.reanalyzeActions}>
@@ -490,7 +490,7 @@ export function JurisprudenceAnalysisPanel({
     <section className={styles.analysisPanel} aria-labelledby="analysis-heading">
       <div className={styles.analysisHeader}>
         <p>ANÁLISIS ASISTIDO</p>
-        <h3 id="analysis-heading">Análisis asistido con Búho</h3>
+        <h3 id="analysis-heading">Análisis jurisprudencial asistido</h3>
         <span>Genera una síntesis jurídica estructurada y contrastada de esta resolución.</span>
       </div>
       <div className={styles.analysisActions}>
@@ -499,7 +499,7 @@ export function JurisprudenceAnalysisPanel({
           onClick={() => handleStartAnalysis({ isRetry: false })}
           className={styles.primaryButton}
         >
-          Analizar con Búho
+          Iniciar análisis jurisprudencial
         </button>
       </div>
     </section>

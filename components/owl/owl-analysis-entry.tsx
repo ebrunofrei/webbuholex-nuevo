@@ -264,7 +264,7 @@ export function OwlAnalysisEntry() {
   return (
     <div className={styles.entryContainer}>
       <h2 id="owl-entry-title" className={styles.title}>
-        Búho Analítico
+        Análisis jurisprudencial
       </h2>
 
       <p className={styles.description}>
@@ -276,7 +276,7 @@ export function OwlAnalysisEntry() {
       <div
         className={styles.modes}
         role="group"
-        aria-label="Capacidades del Búho Analítico"
+        aria-label="Capacidades de análisis jurisprudencial"
       >
         <button
           type="button"
@@ -348,7 +348,7 @@ export function OwlAnalysisEntry() {
 
         <div className={styles.warnings}>
           <p className={styles.warningText}>
-            <strong>Aviso Legal:</strong> Búho ofrece un análisis
+            <strong>Aviso Legal:</strong> BúhoLex ofrece un análisis
             jurídico automatizado y orientativo basado en el texto
             proporcionado y en las fuentes verificadas disponibles.
             Puede contener inferencias o requerir información

@@ -85,8 +85,8 @@ describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
     const btnTrendsMode = screen.getByRole("button", { name: /TEMAS MÁS CONSULTADOS/i });
     expect(btnTrendsMode).toHaveAttribute("aria-disabled", "true");
 
-    // BÚHO ANALÍTICO cambia a la entrada owl
-    const btnAnalysisMode = screen.getByRole("button", { name: /BÚHO ANALÍTICO/i });
+    // ANÁLISIS JURISPRUDENCIAL cambia a la entrada owl
+    const btnAnalysisMode = screen.getByRole("button", { name: /ANÁLISIS JURISPRUDENCIAL/i });
     expect(btnAnalysisMode).toHaveAttribute("aria-pressed", "false");
 
     fireEvent.click(btnAnalysisMode);
@@ -95,7 +95,7 @@ describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
     expect(btnSearchMode).toHaveAttribute("aria-pressed", "false");
 
     // Verifica que el componente Owl se renderizó (p. ej. título)
-    expect(screen.getByRole("heading", { name: "Búho Analítico" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Análisis jurisprudencial" })).toBeInTheDocument();
 
     // Y el catálogo original ya no está
     expect(screen.queryByRole("button", { name: "BUSCAR" })).not.toBeInTheDocument();
@@ -104,7 +104,7 @@ describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
     fireEvent.click(btnSearchMode);
     expect(btnSearchMode).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "BUSCAR" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Búho Analítico" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Análisis jurisprudencial" })).not.toBeInTheDocument();
   });
 
   it("renders the public detail interface safely returning not_configured automatically", async () => {

@@ -97,10 +97,10 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
     vi.unstubAllGlobals();
   });
 
-  // CASE 1: Anonymous valid detail renders "Analizar con Búho"
-  it("CASE 1: Anonymous valid detail renders 'Analizar con Búho'", () => {
+  // CASE 1: Anonymous valid detail renders "Iniciar análisis jurisprudencial"
+  it("CASE 1: Anonymous valid detail renders 'Iniciar análisis jurisprudencial'", () => {
     render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={false} />);
-    expect(screen.getByText("Analizar con Búho")).toBeInTheDocument();
+    expect(screen.getByText("Iniciar análisis jurisprudencial")).toBeInTheDocument();
     expect(
       screen.getByText("Inicia sesión para generar un análisis jurídico estructurado."),
     ).toBeInTheDocument();
@@ -119,7 +119,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    const cta = screen.getByRole("button", { name: "Analizar con Búho" });
+    const cta = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
     expect(cta).toHaveAttribute("href", expectedTarget);
 
     const notPrevented = fireEvent.click(cta);
@@ -141,7 +141,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
     render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={false} />);
 
-    const cta = screen.getByRole("button", { name: "Analizar con Búho" });
+    const cta = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
     expect(cta).toHaveAttribute("href", expectedTarget);
 
     const notPrevented = fireEvent.click(cta);
@@ -180,7 +180,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
         intentAnalyze={false}
       />,
     );
-    expect(screen.getByRole("button", { name: "Analizar con Búho" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" })).toBeInTheDocument();
   });
 
   // CASE 5: Authenticated direct click issues exactly one: POST /api/jurisprudence/interpret
@@ -203,7 +203,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -234,7 +234,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -266,7 +266,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -299,7 +299,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -325,7 +325,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
     expect(
-      screen.getByRole("button", { name: "Iniciar análisis con Búho" }),
+      screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }),
     ).toBeInTheDocument();
   });
 
@@ -388,8 +388,8 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
     expect(fetchMock).toHaveBeenCalledTimes(0);
   });
 
-  // CASE 14: Explicit "Iniciar análisis con Búho" from ready state performs one fetch
-  it("CASE 14: Explicit 'Iniciar análisis con Búho' from ready state performs one fetch", async () => {
+  // CASE 14: Explicit "Iniciar análisis jurisprudencial" from ready state performs one fetch
+  it("CASE 14: Explicit 'Iniciar análisis jurisprudencial' from ready state performs one fetch", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -408,7 +408,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -433,7 +433,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    const button = screen.getByRole("button", { name: "Analizar con Búho" });
+    const button = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
     // Synchronous double click in same tick
     fireEvent.click(button);
     fireEvent.click(button);
@@ -471,7 +471,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     const disabledBtn = await screen.findByRole("button", { name: "Analizando…" });
     expect(disabledBtn).toBeDisabled();
@@ -505,7 +505,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(capturedSignal).toBeDefined();
     expect(capturedSignal?.aborted).toBe(false);
@@ -535,7 +535,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(await screen.findByText(validMockInterpretation.summary)).toBeInTheDocument();
     expect(screen.getByText(validMockInterpretation.legalMatter)).toBeInTheDocument();
@@ -569,7 +569,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(/machine_generated_unverified/),
@@ -599,7 +599,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     const firstSupport = validMockInterpretation.ratioDecidendi.support[0];
     if (!firstSupport) throw new Error("support quote not found");
@@ -627,7 +627,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(await screen.findByText(/Fundamento 14/)).toBeInTheDocument();
     expect(screen.getByText(/pág\. 8/)).toBeInTheDocument();
@@ -653,7 +653,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
     await screen.findByText(validMockInterpretation.summary);
 
     expect(container.innerHTML).not.toContain("recordId");
@@ -679,7 +679,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
     await screen.findByText(validMockInterpretation.summary);
 
     expect(container.innerHTML).not.toContain("recordVersion");
@@ -705,7 +705,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
     await screen.findByText(validMockInterpretation.summary);
 
     expect(container.innerHTML).not.toContain("canonicalId");
@@ -734,7 +734,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText("Tu sesión ha expirado o necesitas iniciar sesión para continuar."),
@@ -765,7 +765,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -797,7 +797,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -829,7 +829,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -861,7 +861,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -896,7 +896,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     const retryBtn = await screen.findByRole("button", { name: /Espera \(10s\)/ });
     expect(retryBtn).toBeDisabled();
@@ -932,7 +932,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
     // Initial explicit click
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+      fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -975,7 +975,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -1007,7 +1007,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -1039,7 +1039,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -1071,7 +1071,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -1092,7 +1092,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
 
     expect(
       await screen.findByText(
@@ -1117,7 +1117,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Analizar con Búho" }));
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     unmount();
@@ -1209,7 +1209,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       );
 
       expect(
-        await screen.findByRole("button", { name: "Iniciar análisis con Búho" }),
+        await screen.findByRole("button", { name: "Iniciar análisis jurisprudencial" }),
       ).toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledTimes(0);
     });
@@ -1229,10 +1229,10 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
       await screen.findByText(mockDetailItem.caseTitle);
       expect(
-        screen.queryByRole("button", { name: "Iniciar análisis con Búho" }),
+        screen.queryByRole("heading", { name: "Iniciar análisis jurisprudencial" }),
       ).not.toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Analizar con Búho" }),
+        screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }),
       ).toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledTimes(0);
     });
@@ -1252,10 +1252,10 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
       await screen.findByText(mockDetailItem.caseTitle);
       expect(
-        screen.queryByRole("button", { name: "Iniciar análisis con Búho" }),
+        screen.queryByRole("heading", { name: "Iniciar análisis jurisprudencial" }),
       ).not.toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Analizar con Búho" }),
+        screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }),
       ).toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledTimes(0);
     });
@@ -1275,10 +1275,10 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
       await screen.findByText(mockDetailItem.caseTitle);
       expect(
-        screen.queryByRole("button", { name: "Iniciar análisis con Búho" }),
+        screen.queryByRole("heading", { name: "Iniciar análisis jurisprudencial" }),
       ).not.toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Analizar con Búho" }),
+        screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" }),
       ).toBeInTheDocument();
       expect(fetchMock).toHaveBeenCalledTimes(0);
     });
@@ -1344,7 +1344,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
       render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={true} />);
 
-      const button = screen.getByRole("button", { name: "Analizar con Búho" });
+      const button = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
       fireEvent.click(button);
 
       await waitFor(() => {
@@ -1385,7 +1385,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={true} />);
 
       // First explicit click
-      const analyzeBtn = screen.getByRole("button", { name: "Analizar con Búho" });
+      const analyzeBtn = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
       fireEvent.click(analyzeBtn);
 
       await waitFor(() => {
@@ -1440,7 +1440,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
       render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={true} />);
 
       // First action
-      const analyzeBtn = screen.getByRole("button", { name: "Analizar con Búho" });
+      const analyzeBtn = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
       fireEvent.click(analyzeBtn);
 
       await waitFor(() => {
@@ -1486,7 +1486,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
 
       render(<JurisprudenceAnalysisPanel slug={testSlug} isAuthenticated={true} />);
 
-      const button = screen.getByRole("button", { name: "Analizar con Búho" });
+      const button = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
       fireEvent.click(button);
       fireEvent.click(button);
       fireEvent.click(button);
@@ -1520,7 +1520,7 @@ describe("HERMES-PROD-A2.6: JurisprudenceAnalysisPanel Suite", () => {
         />,
       );
 
-      const cta = screen.getByRole("button", { name: "Analizar con Búho" });
+      const cta = screen.getByRole("button", { name: "Iniciar análisis jurisprudencial" });
       fireEvent.click(cta);
 
       expect(onNavigateSpy).toHaveBeenCalledTimes(1);

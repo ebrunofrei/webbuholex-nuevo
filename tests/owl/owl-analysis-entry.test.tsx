@@ -57,7 +57,7 @@ describe("OwlAnalysisEntry Component", () => {
 
   test("1. renderiza el título y 2. no añade h1", () => {
     render(<OwlAnalysisEntry />);
-    const heading = screen.getByRole("heading", { name: "Búho Analítico" });
+    const heading = screen.getByRole("heading", { name: "Análisis jurisprudencial" });
     expect(heading.tagName).toBe("H2");
     const h1s = screen.queryAllByRole("heading", { level: 1 });
     expect(h1s).toHaveLength(0);
