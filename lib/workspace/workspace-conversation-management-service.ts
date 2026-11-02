@@ -488,6 +488,22 @@ export class PostgresWorkspaceConversationManagementService
             `Database invariant violation: project conversation ${row.id} has null project_id`
           );
         }
+        const projRows = await tx
+          .select({ id: workspaceProjects.id })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, row.projectId),
+              eq(workspaceProjects.subjectId, subjectId),
+              eq(workspaceProjects.lifecycleStatus, "active")
+            )
+          )
+          .limit(1);
+
+        if (projRows.length === 0) {
+          return { kind: "conversation_not_found" };
+        }
+
         return {
           kind: "success",
           conversation: {
@@ -527,9 +543,14 @@ export class PostgresWorkspaceConversationManagementService
     | { readonly kind: "decryption_failed"; readonly reason: string }
   > {
     return await this.roleRunner(async (tx) => {
-      // 1. Authoritative verification: Conversation must exist and belong to the subject
+      // 1. Authoritative verification: Conversation must exist, be active, belong to the subject,
+      // and when scope_kind = 'project', its parent project must belong to the subject and be active.
       const convRows = await tx
-        .select({ id: workspaceConversations.id })
+        .select({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+        })
         .from(workspaceConversations)
         .where(
           and(
@@ -540,8 +561,42 @@ export class PostgresWorkspaceConversationManagementService
         )
         .limit(1);
 
-      if (convRows.length === 0) {
+      const convRow = convRows[0];
+      if (!convRow) {
         return { kind: "conversation_not_found" };
+      }
+
+      if (convRow.scopeKind === "general") {
+        if (convRow.projectId !== null) {
+          throw new Error(
+            `Database invariant violation: general conversation ${convRow.id} has non-null project_id`
+          );
+        }
+      } else if (convRow.scopeKind === "project") {
+        if (!convRow.projectId) {
+          throw new Error(
+            `Database invariant violation: project conversation ${convRow.id} has null project_id`
+          );
+        }
+        const projRows = await tx
+          .select({ id: workspaceProjects.id })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, convRow.projectId),
+              eq(workspaceProjects.subjectId, subjectId),
+              eq(workspaceProjects.lifecycleStatus, "active")
+            )
+          )
+          .limit(1);
+
+        if (projRows.length === 0) {
+          return { kind: "conversation_not_found" };
+        }
+      } else {
+        throw new Error(
+          `Database invariant violation: invalid scope_kind '${String(convRow.scopeKind)}' on conversation ${convRow.id}`
+        );
       }
 
       // 2. Cursor condition based on turn_sequence

@@ -477,6 +477,519 @@ describe("EVII-01B.3B & FIX-01: Conversational Operations, Real Quotas & Concurr
     });
   });
 
+  describe("1B. Parent Project Guard & Replay Hardening on PostgresWorkspaceTx1Service (EVII-04-PRIVACY-03-PHASE-A1)", () => {
+    const SUBJECT_A = "11111111-1111-4111-8111-111111111111";
+    const SUBJECT_B = "22222222-2222-4222-8222-222222222222";
+    const testKey = Buffer.from(
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "hex"
+    );
+    const testKeyVersion = "key_v1";
+    const testFingerprintSecret = "test_super_secret_fingerprint_key_at_least_32_bytes";
+    const fixedNow = new Date("2026-10-30T12:00:00.000Z");
+    const periodStart = new Date(fixedNow.getTime() - 86400000);
+    const periodEnd = new Date(fixedNow.getTime() + 86400000 * 29);
+
+    interface Tx1MockProject {
+      id: string;
+      subjectId: string;
+      lifecycleStatus: string;
+    }
+
+    interface Tx1MockConversation {
+      id: string;
+      subjectId: string;
+      scopeKind: string;
+      projectId: string | null;
+      lastTurnSequence: number;
+      lifecycleStatus: string;
+    }
+
+    interface Tx1MockOperation {
+      id: string;
+      subjectId: string;
+      idempotencyKey: string;
+      status: string;
+      userQuotaStatus: string;
+      requestFingerprint: string;
+    }
+
+    interface Tx1MockMessage {
+      id: string;
+      subjectId: string;
+      conversationId: string;
+      operationId: string;
+      turnSequence: number;
+      messageRole: string;
+      lifecycleStatus: string;
+    }
+
+    function createInMemoryTx1Harness(state: {
+      projects: Tx1MockProject[];
+      conversations: Tx1MockConversation[];
+      operations: Tx1MockOperation[];
+      messages: Tx1MockMessage[];
+      reservedQuotaCount: number;
+      monthlyQuota?: number;
+      queryLog?: string[];
+    }) {
+      const mockDb = drizzle.mock({ schema });
+      const monthlyQuota = state.monthlyQuota ?? 50;
+      let txChain: Promise<unknown> = Promise.resolve();
+
+      const executeQuery = (
+        query: string,
+        params: readonly unknown[]
+      ): { readonly objects: unknown[]; readonly values: unknown[][] } => {
+        state.queryLog?.push(query);
+        const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+
+        if (
+          normalized.startsWith("set local role") ||
+          normalized.includes("pg_advisory_xact_lock")
+        ) {
+          return { objects: [], values: [] };
+        }
+
+        // Step 1: Select from hermes_control.analysis_operations
+        if (
+          normalized.startsWith("select") &&
+          normalized.includes('from "hermes_control"."analysis_operations"')
+        ) {
+          const subjectParam = String(params[0] ?? "");
+          const idemKeyParam = String(params[1] ?? "");
+          const matched = state.operations.filter(
+            (op) => op.subjectId === subjectParam && op.idempotencyKey === idemKeyParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((op) => [
+              op.id,
+              op.status,
+              op.userQuotaStatus,
+              op.requestFingerprint,
+            ]),
+          };
+        }
+
+        // Step 1: Select from workspace_private.messages
+        if (
+          normalized.startsWith("select") &&
+          normalized.includes('from "workspace_private"."messages"')
+        ) {
+          const subjectParam = String(params[0] ?? "");
+          const opIdParam = String(params[1] ?? "");
+          const roleParam = String(params[2] ?? "");
+          const matched = state.messages.filter(
+            (m) =>
+              m.subjectId === subjectParam &&
+              m.operationId === opIdParam &&
+              m.messageRole === roleParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.conversationId,
+              m.turnSequence,
+              m.lifecycleStatus,
+            ]),
+          };
+        }
+
+        // Step 1 & Step 2: Select from workspace_private.conversations
+        if (
+          normalized.startsWith("select") &&
+          normalized.includes('from "workspace_private"."conversations"')
+        ) {
+          const convIdParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const matched = state.conversations.filter(
+            (c) => c.id === convIdParam && c.subjectId === subjectParam
+          );
+          const includesLastTurn = normalized.includes('"last_turn_sequence"');
+          return {
+            objects: matched,
+            values: matched.map((c) =>
+              includesLastTurn
+                ? [
+                    c.id,
+                    c.scopeKind,
+                    c.projectId,
+                    c.lastTurnSequence,
+                    c.lifecycleStatus,
+                  ]
+                : [c.id, c.scopeKind, c.projectId, c.lifecycleStatus]
+            ),
+          };
+        }
+
+        // Parent project select on workspace_private.projects
+        if (
+          normalized.startsWith("select") &&
+          normalized.includes('from "workspace_private"."projects"')
+        ) {
+          const projIdParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const matched = state.projects.filter(
+            (p) => p.id === projIdParam && p.subjectId === subjectParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((p) => [p.id, p.lifecycleStatus]),
+          };
+        }
+
+        // Step 3: Select from hermes_control.subject_entitlements
+        if (
+          normalized.startsWith("select") &&
+          normalized.includes('from "hermes_control"."subject_entitlements"')
+        ) {
+          return {
+            objects: [
+              {
+                planTier: "pro",
+                status: "active",
+                monthlyQuota,
+                periodStart,
+                periodEnd,
+              },
+            ],
+            values: [["pro", "active", monthlyQuota, periodStart, periodEnd]],
+          };
+        }
+
+        // Step 4: Quota reservation INSERT INTO hermes_control.subject_quota_usage
+        if (
+          normalized.includes('insert into "hermes_control"."subject_quota_usage"')
+        ) {
+          if (state.reservedQuotaCount + 1 > monthlyQuota) {
+            return { objects: [], values: [] };
+          }
+          state.reservedQuotaCount += 1;
+          return {
+            objects: [{ subject_id: String(params[0] ?? "") }],
+            values: [[String(params[0] ?? "")]],
+          };
+        }
+
+        // Step 7: Insert into hermes_control.analysis_operations
+        if (
+          normalized.startsWith('insert into "hermes_control"."analysis_operations"')
+        ) {
+          state.operations.push({
+            id: String(params[0] ?? ""),
+            subjectId: String(params[1] ?? ""),
+            idempotencyKey: String(params[2] ?? ""),
+            requestFingerprint: String(params[4] ?? ""),
+            status: String(params[5] ?? "reserved"),
+            userQuotaStatus: String(params[7] ?? "reserved"),
+          });
+          return { objects: [], values: [] };
+        }
+
+        // Step 8: Insert into workspace_private.messages
+        if (
+          normalized.startsWith('insert into "workspace_private"."messages"')
+        ) {
+          state.messages.push({
+            id: String(params[0] ?? ""),
+            subjectId: String(params[1] ?? ""),
+            conversationId: String(params[2] ?? ""),
+            turnSequence: Number(params[3] ?? 1),
+            messageRole: String(params[4] ?? "user"),
+            lifecycleStatus: String(params[5] ?? "active"),
+            operationId: String(params[11] ?? ""),
+          });
+          return { objects: [], values: [] };
+        }
+
+        // Step 9: Update workspace_private.conversations
+        if (
+          normalized.startsWith('update "workspace_private"."conversations"')
+        ) {
+          const nextSeq = Number(params[0] ?? 1);
+          const convIdParam = String(params[2] ?? "");
+          const subjectParam = String(params[3] ?? "");
+          for (const c of state.conversations) {
+            if (c.id === convIdParam && c.subjectId === subjectParam) {
+              c.lastTurnSequence = nextSeq;
+            }
+          }
+          return { objects: [], values: [] };
+        }
+
+        return { objects: [], values: [] };
+      };
+
+      for (const [key, val] of Object.entries(mockDb)) {
+        if (key === "$client" && typeof val === "object" && val !== null) {
+          Reflect.set(
+            val,
+            "begin",
+            <T>(cb: (txClient: object) => Promise<T>): Promise<T> => {
+              const run = txChain.then(() => cb(val));
+              txChain = run.then(
+                () => undefined,
+                () => undefined
+              );
+              return run;
+            }
+          );
+          Reflect.set(
+            val,
+            "unsafe",
+            (query: string, params: readonly unknown[] = []) => {
+              const res = executeQuery(query, params);
+              return Object.assign(Promise.resolve(res.objects), {
+                values: () => Promise.resolve(res.values),
+              });
+            }
+          );
+        }
+      }
+
+      const coordinator = new PostgresWorkspaceCrossSchemaCoordinator(mockDb);
+      return new PostgresWorkspaceTx1Service({
+        coordinator,
+        encryptionKey: testKey,
+        encryptionKeyVersion: testKeyVersion,
+        fingerprintSecret: testFingerprintSecret,
+        now: () => fixedNow,
+      });
+    }
+
+    it("1, 2, 3, 4 y 9: executeTx1 valida proyecto padre activo en scope_kind = project, permite general sin proyecto y rechaza acceso cruzado entre sujetos", async () => {
+      const projActive = "22222222-2222-4222-8222-222222222201";
+      const projArchived = "22222222-2222-4222-8222-222222222202";
+      const projDeleted = "22222222-2222-4222-8222-222222222203";
+      const projSubB = "22222222-2222-4222-8222-222222222204";
+
+      const convActiveProj = "33333333-3333-4333-8333-333333333301";
+      const convArchivedProj = "33333333-3333-4333-8333-333333333302";
+      const convDeletedProj = "33333333-3333-4333-8333-333333333303";
+      const convGeneral = "33333333-3333-4333-8333-333333333304";
+      const convSubB = "33333333-3333-4333-8333-333333333305";
+
+      const queryLog: string[] = [];
+      const state = {
+        projects: [
+          { id: projActive, subjectId: SUBJECT_A, lifecycleStatus: "active" },
+          { id: projArchived, subjectId: SUBJECT_A, lifecycleStatus: "archived" },
+          { id: projDeleted, subjectId: SUBJECT_A, lifecycleStatus: "deleted" },
+          { id: projSubB, subjectId: SUBJECT_B, lifecycleStatus: "active" },
+        ],
+        conversations: [
+          {
+            id: convActiveProj,
+            subjectId: SUBJECT_A,
+            scopeKind: "project",
+            projectId: projActive,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+          {
+            id: convArchivedProj,
+            subjectId: SUBJECT_A,
+            scopeKind: "project",
+            projectId: projArchived,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+          {
+            id: convDeletedProj,
+            subjectId: SUBJECT_A,
+            scopeKind: "project",
+            projectId: projDeleted,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+          {
+            id: convGeneral,
+            subjectId: SUBJECT_A,
+            scopeKind: "general",
+            projectId: null,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+          {
+            id: convSubB,
+            subjectId: SUBJECT_B,
+            scopeKind: "project",
+            projectId: projSubB,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+        ],
+        operations: [] as Tx1MockOperation[],
+        messages: [] as Tx1MockMessage[],
+        reservedQuotaCount: 0,
+        queryLog,
+      };
+
+      const tx1Service = createInMemoryTx1Harness(state);
+
+      // 1. Proyecto activo + conversación activa -> persisted
+      const resActive = await tx1Service.executeTx1(SUBJECT_A, {
+        conversationId: convActiveProj,
+        messageText: "Consulta bajo proyecto activo",
+        idempotencyKey: "idem_proj_active_01",
+      });
+      expect(resActive.kind).toBe("persisted");
+      expect(state.reservedQuotaCount).toBe(1);
+
+      // 2. Proyecto archivado + conversación con estado activo -> rechazado con conversation_inactive y sin reserva de cuota
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convArchivedProj,
+          messageText: "Consulta bajo proyecto archivado",
+          idempotencyKey: "idem_proj_archived_01",
+        })
+      ).rejects.toThrow(/conversation_inactive/);
+      expect(state.reservedQuotaCount).toBe(1);
+
+      // 3. Proyecto deleted + conversación con estado activo -> rechazado con conversation_inactive y sin reserva de cuota
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convDeletedProj,
+          messageText: "Consulta bajo proyecto deleted",
+          idempotencyKey: "idem_proj_deleted_01",
+        })
+      ).rejects.toThrow(/conversation_inactive/);
+      expect(state.reservedQuotaCount).toBe(1);
+
+      // 4. Conversación general sin proyecto -> permitida sin consultar workspace_private.projects
+      queryLog.length = 0;
+      const resGen = await tx1Service.executeTx1(SUBJECT_A, {
+        conversationId: convGeneral,
+        messageText: "Consulta en conversación general",
+        idempotencyKey: "idem_gen_01",
+      });
+      expect(resGen.kind).toBe("persisted");
+      expect(state.reservedQuotaCount).toBe(2);
+      expect(
+        queryLog.some((q) => q.toLowerCase().includes('from "workspace_private"."projects"'))
+      ).toBe(false);
+
+      // 9. Sujeto A intentando acceder a conversación/proyecto de Sujeto B -> rechazado sin filtrar existencia
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convSubB,
+          messageText: "Intento cruzado",
+          idempotencyKey: "idem_cross_01",
+        })
+      ).rejects.toThrow(/conversation_not_found_or_unauthorized/);
+      expect(state.reservedQuotaCount).toBe(2);
+    });
+
+    it("5, 6, 7, 10, 11 y 12: bloquea replay cuando la conversación o el proyecto padre pasa a archived o deleted, preserva fingerprint y concurrencia", async () => {
+      const projId = "22222222-2222-4222-8222-222222222210";
+      const convId = "33333333-3333-4333-8333-333333333310";
+
+      const state = {
+        projects: [{ id: projId, subjectId: SUBJECT_A, lifecycleStatus: "active" }],
+        conversations: [
+          {
+            id: convId,
+            subjectId: SUBJECT_A,
+            scopeKind: "project",
+            projectId: projId,
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+          },
+        ],
+        operations: [] as Tx1MockOperation[],
+        messages: [] as Tx1MockMessage[],
+        reservedQuotaCount: 0,
+      };
+
+      const tx1Service = createInMemoryTx1Harness(state);
+
+      // 10. Repetición concurrente de una operación válida y activa -> una sola persistencia y una sola reserva
+      const [conc1, conc2] = await Promise.all([
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Mensaje original idempotente",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        }),
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Mensaje original idempotente",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        }),
+      ]);
+      const kinds = [conc1.kind, conc2.kind].sort();
+      expect(kinds).toEqual(["persisted", "replay_in_flight"]);
+      expect(state.reservedQuotaCount).toBe(1);
+      expect(state.operations).toHaveLength(1);
+
+      // Simular finalización completed_success de la operación
+      if (state.operations[0]) {
+        state.operations[0].status = "completed_success";
+        state.operations[0].userQuotaStatus = "committed";
+      }
+
+      // Replay mientras conversación y proyecto están activos -> replay_completed
+      const activeReplay = await tx1Service.executeTx1(SUBJECT_A, {
+        conversationId: convId,
+        messageText: "Mensaje original idempotente",
+        idempotencyKey: "idem_replay_lifecycle_01",
+      });
+      expect(activeReplay.kind).toBe("replay_completed");
+      expect(state.reservedQuotaCount).toBe(1);
+
+      // 5 & 7. Conversación pasa a archived con operación completed_success -> replay rechazado con conversation_inactive, sin nueva reserva
+      if (state.conversations[0]) {
+        state.conversations[0].lifecycleStatus = "archived";
+      }
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Mensaje original idempotente",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        })
+      ).rejects.toThrow(/conversation_inactive/);
+      expect(state.reservedQuotaCount).toBe(1);
+      expect(state.operations).toHaveLength(1);
+
+      // El chequeo de fingerprint original sigue vigente ante payload distinto
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Payload adulterado con la misma idempotencyKey",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        })
+      ).rejects.toThrow(WorkspaceConversationIdempotencyConflictError);
+
+      // 6. Conversación pasa a deleted con operación completed_success -> replay rechazado con conversation_inactive
+      if (state.conversations[0]) {
+        state.conversations[0].lifecycleStatus = "deleted";
+      }
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Mensaje original idempotente",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        })
+      ).rejects.toThrow(/conversation_inactive/);
+      expect(state.reservedQuotaCount).toBe(1);
+
+      // Restaurar conversación a active pero archivar proyecto padre -> replay rechazado con conversation_inactive
+      if (state.conversations[0] && state.projects[0]) {
+        state.conversations[0].lifecycleStatus = "active";
+        state.projects[0].lifecycleStatus = "archived";
+      }
+      await expect(
+        tx1Service.executeTx1(SUBJECT_A, {
+          conversationId: convId,
+          messageText: "Mensaje original idempotente",
+          idempotencyKey: "idem_replay_lifecycle_01",
+        })
+      ).rejects.toThrow(/conversation_inactive/);
+      expect(state.reservedQuotaCount).toBe(1);
+    });
+  });
+
   describe("2. Real PostgreSQL Physical Proofs (VERIFIED_ON_REAL_POSTGRESQL)", () => {
     const isTestDbConfigured =
       Boolean(process.env.JURISPRUDENCE_MIGRATION_TEST_DATABASE_URL) &&
@@ -1126,6 +1639,69 @@ describe("EVII-01B.3B & FIX-01: Conversational Operations, Real Quotas & Concurr
                 idempotencyKey: "key_valid",
               })
             ).rejects.toThrow(WorkspaceConversationValidationError);
+
+            // ============================================================
+            // PROOF T: Parent Project Guard & Replay Hardening (EVII-04-PRIVACY-03-PHASE-A1)
+            // ============================================================
+            const projTx1Id = "66666666-6666-4666-8666-666666666601";
+            const convProjTx1Id = "66666666-6666-4666-8666-666666666602";
+            await adminSql`
+              INSERT INTO workspace_private.projects (
+                id, subject_id, lifecycle_status
+              ) VALUES (
+                ${projTx1Id}, ${subjectA}, 'active'
+              )
+            `;
+            await adminSql`
+              INSERT INTO workspace_private.conversations (
+                id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+              ) VALUES (
+                ${convProjTx1Id}, ${subjectA}, 'project', ${projTx1Id}, 0, 'active'
+              )
+            `;
+
+            const projTurnRes = await tx1Service.executeTx1(subjectA, {
+              conversationId: convProjTx1Id,
+              messageText: "Mensaje en proyecto activo",
+              idempotencyKey: "idem_proj_tx1_phase_a1",
+            });
+            expect(projTurnRes.kind).toBe("persisted");
+
+            // Archivar proyecto padre -> bloquea nuevo turno y bloquea replay de idempotencyKey previo
+            await adminSql`
+              UPDATE workspace_private.projects
+              SET lifecycle_status = 'archived'
+              WHERE id = ${projTx1Id}
+            `;
+            await expect(
+              tx1Service.executeTx1(subjectA, {
+                conversationId: convProjTx1Id,
+                messageText: "Nuevo turno bajo proyecto archivado",
+                idempotencyKey: "idem_proj_tx1_new_blocked",
+              })
+            ).rejects.toThrow(WorkspaceConversationOwnershipError);
+
+            await expect(
+              tx1Service.executeTx1(subjectA, {
+                conversationId: convProjTx1Id,
+                messageText: "Mensaje en proyecto activo",
+                idempotencyKey: "idem_proj_tx1_phase_a1",
+              })
+            ).rejects.toThrow(WorkspaceConversationOwnershipError);
+
+            // Marcar proyecto padre como deleted -> también bloquea nuevo turno y replay
+            await adminSql`
+              UPDATE workspace_private.projects
+              SET lifecycle_status = 'deleted'
+              WHERE id = ${projTx1Id}
+            `;
+            await expect(
+              tx1Service.executeTx1(subjectA, {
+                conversationId: convProjTx1Id,
+                messageText: "Mensaje en proyecto activo",
+                idempotencyKey: "idem_proj_tx1_phase_a1",
+              })
+            ).rejects.toThrow(WorkspaceConversationOwnershipError);
           }
         );
       }

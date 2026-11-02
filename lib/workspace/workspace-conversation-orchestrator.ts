@@ -20,6 +20,7 @@ import { eq, and, lt, asc } from "drizzle-orm";
 import {
   workspaceConversations,
   workspaceMessages,
+  workspaceProjects,
 } from "@/database/schema/workspace-private";
 import {
   decryptWorkspaceMessagePayload,
@@ -153,10 +154,12 @@ export class PostgresWorkspaceConversationOrchestrator {
 
     try {
       return await this.#coordinator.withTransaction(async (tx) => {
-        // 1. Verify conversation ownership and lifecycle status
+        // 1. Verify conversation ownership, lifecycle status, and parent project active state
         const convRows = await tx
           .select({
             id: workspaceConversations.id,
+            scopeKind: workspaceConversations.scopeKind,
+            projectId: workspaceConversations.projectId,
             lifecycleStatus: workspaceConversations.lifecycleStatus,
           })
           .from(workspaceConversations)
@@ -165,7 +168,8 @@ export class PostgresWorkspaceConversationOrchestrator {
               eq(workspaceConversations.id, conversationId),
               eq(workspaceConversations.subjectId, subjectId)
             )
-          );
+          )
+          .limit(1);
 
         const conv = convRows[0];
         if (!conv) {
@@ -174,6 +178,55 @@ export class PostgresWorkspaceConversationOrchestrator {
             "conversation_not_found_or_unauthorized"
           );
         }
+
+        if (conv.scopeKind === "general") {
+          if (conv.projectId !== null) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+        } else if (conv.scopeKind === "project") {
+          if (!conv.projectId) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          const projRows = await tx
+            .select({
+              id: workspaceProjects.id,
+              lifecycleStatus: workspaceProjects.lifecycleStatus,
+            })
+            .from(workspaceProjects)
+            .where(
+              and(
+                eq(workspaceProjects.id, conv.projectId),
+                eq(workspaceProjects.subjectId, subjectId)
+              )
+            )
+            .limit(1);
+
+          const parentProject = projRows[0];
+          if (!parentProject) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          if (parentProject.lifecycleStatus !== "active") {
+            throw new WorkspaceConversationContextError(
+              "conversation_inactive",
+              "conversation_inactive"
+            );
+          }
+        } else {
+          throw new WorkspaceConversationContextError(
+            "conversation_not_found",
+            "conversation_not_found_or_unauthorized"
+          );
+        }
+
         if (conv.lifecycleStatus !== "active") {
           throw new WorkspaceConversationContextError(
             "conversation_inactive",
@@ -322,6 +375,85 @@ export class PostgresWorkspaceConversationOrchestrator {
 
     try {
       return await this.#coordinator.withTransaction(async (tx) => {
+        const convRows = await tx
+          .select({
+            id: workspaceConversations.id,
+            scopeKind: workspaceConversations.scopeKind,
+            projectId: workspaceConversations.projectId,
+            lifecycleStatus: workspaceConversations.lifecycleStatus,
+          })
+          .from(workspaceConversations)
+          .where(
+            and(
+              eq(workspaceConversations.id, params.conversationId),
+              eq(workspaceConversations.subjectId, params.subjectId)
+            )
+          )
+          .limit(1);
+
+        const conv = convRows[0];
+        if (!conv) {
+          throw new WorkspaceConversationContextError(
+            "conversation_not_found",
+            "conversation_not_found_or_unauthorized"
+          );
+        }
+
+        if (conv.scopeKind === "general") {
+          if (conv.projectId !== null) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+        } else if (conv.scopeKind === "project") {
+          if (!conv.projectId) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          const projRows = await tx
+            .select({
+              id: workspaceProjects.id,
+              lifecycleStatus: workspaceProjects.lifecycleStatus,
+            })
+            .from(workspaceProjects)
+            .where(
+              and(
+                eq(workspaceProjects.id, conv.projectId),
+                eq(workspaceProjects.subjectId, params.subjectId)
+              )
+            )
+            .limit(1);
+
+          const parentProject = projRows[0];
+          if (!parentProject) {
+            throw new WorkspaceConversationContextError(
+              "conversation_not_found",
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          if (parentProject.lifecycleStatus !== "active") {
+            throw new WorkspaceConversationContextError(
+              "conversation_inactive",
+              "conversation_inactive"
+            );
+          }
+        } else {
+          throw new WorkspaceConversationContextError(
+            "conversation_not_found",
+            "conversation_not_found_or_unauthorized"
+          );
+        }
+
+        if (conv.lifecycleStatus !== "active") {
+          throw new WorkspaceConversationContextError(
+            "conversation_inactive",
+            "conversation_inactive"
+          );
+        }
+
         const rows = await tx
           .select({
             id: workspaceMessages.id,
@@ -599,9 +731,18 @@ export class PostgresWorkspaceConversationOrchestrator {
       });
     } catch (error) {
       if (error instanceof WorkspaceConversationContextError) {
-        if (error.code === "persisted_message_not_found") {
+        if (
+          error.code === "persisted_message_not_found" ||
+          error.code === "conversation_not_found"
+        ) {
           return {
             kind: "conversation_not_found",
+            conversationId: input.conversationId,
+          };
+        }
+        if (error.code === "conversation_inactive") {
+          return {
+            kind: "conversation_inactive",
             conversationId: input.conversationId,
           };
         }
@@ -822,7 +963,8 @@ export class PostgresWorkspaceConversationOrchestrator {
 
   /**
    * Safely retrieves and decrypts the assistant response of an already finalized operation.
-   * Avoids provider redispatch.
+   * Avoids provider redispatch and blocks recovery when conversation, parent project, or
+   * assistant message is not active.
    */
   async #retrieveAndReturnFinalizedResponse(params: {
     readonly operationId: string;
@@ -833,10 +975,93 @@ export class PostgresWorkspaceConversationOrchestrator {
   }): Promise<WorkspaceConversationOrchestratorResult> {
     const encryptionKey = this.#encryptionKey;
     return await this.#coordinator.withTransaction(async (tx) => {
+      // 1. Verify conversation and parent project (when scope_kind = 'project') are owned and active
+      // BEFORE reading or decrypting any message ciphertext.
+      const convRows = await tx
+        .select({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+          lifecycleStatus: workspaceConversations.lifecycleStatus,
+        })
+        .from(workspaceConversations)
+        .where(
+          and(
+            eq(workspaceConversations.id, params.conversationId),
+            eq(workspaceConversations.subjectId, params.subjectId)
+          )
+        )
+        .limit(1);
+
+      const conv = convRows[0];
+      if (!conv) {
+        return {
+          kind: "conversation_not_found",
+          conversationId: params.conversationId,
+        };
+      }
+
+      if (conv.scopeKind === "general") {
+        if (conv.projectId !== null) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+      } else if (conv.scopeKind === "project") {
+        if (!conv.projectId) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+        const projRows = await tx
+          .select({
+            id: workspaceProjects.id,
+            lifecycleStatus: workspaceProjects.lifecycleStatus,
+          })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, conv.projectId),
+              eq(workspaceProjects.subjectId, params.subjectId)
+            )
+          )
+          .limit(1);
+
+        const parentProject = projRows[0];
+        if (!parentProject) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+        if (parentProject.lifecycleStatus !== "active") {
+          return {
+            kind: "conversation_inactive",
+            conversationId: params.conversationId,
+          };
+        }
+      } else {
+        return {
+          kind: "conversation_not_found",
+          conversationId: params.conversationId,
+        };
+      }
+
+      if (conv.lifecycleStatus !== "active") {
+        return {
+          kind: "conversation_inactive",
+          conversationId: params.conversationId,
+        };
+      }
+
+      // 2. Retrieve assistant message and verify its lifecycle_status is active BEFORE decrypting
       const msgs = await tx
         .select({
           id: workspaceMessages.id,
           turnSequence: workspaceMessages.turnSequence,
+          lifecycleStatus: workspaceMessages.lifecycleStatus,
           keyVersion: workspaceMessages.keyVersion,
           algorithm: workspaceMessages.algorithm,
           nonce: workspaceMessages.nonce,
@@ -861,6 +1086,13 @@ export class PostgresWorkspaceConversationOrchestrator {
           kind: "finalization_failed",
           operationId: params.operationId,
           reason: "assistant_message_not_found_for_finalized_operation",
+        };
+      }
+
+      if (assistantMsg.lifecycleStatus !== "active") {
+        return {
+          kind: "conversation_inactive",
+          conversationId: params.conversationId,
         };
       }
 

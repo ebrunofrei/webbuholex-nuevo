@@ -1116,6 +1116,438 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
     });
   });
 
+  describe("IC. Guardia de Proyecto Padre en PostgresWorkspaceConversationManagementService (EVII-04-PRIVACY-03-PHASE-A1)", () => {
+    const SUBJECT_A = "11111111-1111-4111-8111-111111111111";
+    const SUBJECT_B = "22222222-2222-4222-8222-222222222222";
+    const testEncKey = Buffer.from(
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "hex"
+    );
+    const testKeyVer = "key_v1";
+
+    interface InMemoryProjectRow {
+      readonly id: string;
+      readonly subjectId: string;
+      readonly lifecycleStatus: string;
+    }
+
+    interface InMemoryConversationRow {
+      readonly id: string;
+      readonly subjectId: string;
+      readonly projectId: string | null;
+      readonly scopeKind: string;
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: string;
+      readonly createdAt: Date;
+      readonly updatedAt: Date;
+    }
+
+    interface InMemoryMessageRow {
+      readonly id: string;
+      readonly subjectId: string;
+      readonly conversationId: string;
+      readonly turnSequence: number;
+      readonly messageRole: "user" | "assistant";
+      readonly lifecycleStatus: string;
+      readonly keyVersion: string;
+      readonly algorithm: string;
+      readonly nonce: string;
+      readonly ciphertext: string;
+      readonly authTag: string;
+      readonly createdAt: Date;
+    }
+
+    function createInMemoryManagementService(state: {
+      readonly projects: readonly InMemoryProjectRow[];
+      readonly conversations: readonly InMemoryConversationRow[];
+      readonly messages: readonly InMemoryMessageRow[];
+      readonly queryLog?: string[];
+    }) {
+      const mockDb = drizzle.mock({ schema });
+
+      const executeQuery = (
+        query: string,
+        params: readonly unknown[]
+      ): { readonly objects: unknown[]; readonly values: unknown[][] } => {
+        state.queryLog?.push(query);
+        const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+
+        if (normalized.startsWith("set local role")) {
+          return { objects: [], values: [] };
+        }
+
+        // getConversation select on workspace_private.conversations
+        if (
+          normalized.includes('from "workspace_private"."conversations"') &&
+          normalized.includes('"last_turn_sequence"')
+        ) {
+          const idParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const statusParam = String(params[2] ?? "");
+          const matched = state.conversations.filter(
+            (c) =>
+              c.id === idParam &&
+              c.subjectId === subjectParam &&
+              c.lifecycleStatus === statusParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((c) => [
+              c.id,
+              c.projectId,
+              c.scopeKind,
+              c.lastTurnSequence,
+              c.lifecycleStatus,
+              c.createdAt,
+              c.updatedAt,
+            ]),
+          };
+        }
+
+        // listMessages select on workspace_private.conversations
+        if (
+          normalized.includes('from "workspace_private"."conversations"') &&
+          !normalized.includes('"last_turn_sequence"')
+        ) {
+          const idParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const statusParam = String(params[2] ?? "");
+          const matched = state.conversations.filter(
+            (c) =>
+              c.id === idParam &&
+              c.subjectId === subjectParam &&
+              c.lifecycleStatus === statusParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((c) => [c.id, c.scopeKind, c.projectId]),
+          };
+        }
+
+        // Parent project guard select on workspace_private.projects
+        if (normalized.includes('from "workspace_private"."projects"')) {
+          const projIdParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const statusParam = String(params[2] ?? "");
+          const matched = state.projects.filter(
+            (p) =>
+              p.id === projIdParam &&
+              p.subjectId === subjectParam &&
+              p.lifecycleStatus === statusParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((p) => [p.id]),
+          };
+        }
+
+        // listMessages select on workspace_private.messages
+        if (normalized.includes('from "workspace_private"."messages"')) {
+          const convIdParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const statusParam = String(params[2] ?? "");
+          const matched = state.messages
+            .filter(
+              (m) =>
+                m.conversationId === convIdParam &&
+                m.subjectId === subjectParam &&
+                m.lifecycleStatus === statusParam
+            )
+            .sort((a, b) => a.turnSequence - b.turnSequence);
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.turnSequence,
+              m.messageRole,
+              m.keyVersion,
+              m.algorithm,
+              m.nonce,
+              m.ciphertext,
+              m.authTag,
+              m.createdAt,
+            ]),
+          };
+        }
+
+        return { objects: [], values: [] };
+      };
+
+      for (const [key, val] of Object.entries(mockDb)) {
+        if (key === "$client" && typeof val === "object" && val !== null) {
+          Reflect.set(
+            val,
+            "begin",
+            async <T>(cb: (txClient: object) => Promise<T>): Promise<T> => cb(val)
+          );
+          Reflect.set(
+            val,
+            "unsafe",
+            (query: string, params: readonly unknown[] = []) => {
+              const res = executeQuery(query, params);
+              return Object.assign(Promise.resolve(res.objects), {
+                values: () => Promise.resolve(res.values),
+              });
+            }
+          );
+        }
+      }
+
+      return new PostgresWorkspaceConversationManagementService({
+        db: mockDb,
+        config: {
+          encryptionKey: testEncKey,
+          encryptionKeyVersion: testKeyVer,
+        },
+      });
+    }
+
+    it("1, 2, 3, 4 y 9: getConversation y listMessages exigen proyecto padre activo para scope_kind = project, permiten general sin proyecto y aíslan entre sujetos", async () => {
+      const projActiveId = "22222222-2222-4222-8222-222222222201";
+      const projArchivedId = "22222222-2222-4222-8222-222222222202";
+      const projDeletedId = "22222222-2222-4222-8222-222222222203";
+      const projSubjectBId = "22222222-2222-4222-8222-222222222204";
+
+      const convUnderActiveProj = "33333333-3333-4333-8333-333333333301";
+      const convUnderArchivedProj = "33333333-3333-4333-8333-333333333302";
+      const convUnderDeletedProj = "33333333-3333-4333-8333-333333333303";
+      const convGeneral = "33333333-3333-4333-8333-333333333304";
+      const convSubjectB = "33333333-3333-4333-8333-333333333305";
+      const convMismatchedProjOwner = "33333333-3333-4333-8333-333333333306";
+
+      const now = new Date("2026-10-30T12:00:00.000Z");
+
+      const makeEncryptedUserMsg = (
+        msgId: string,
+        subjectId: string,
+        conversationId: string,
+        plaintext: string
+      ): InMemoryMessageRow => {
+        const env = encryptWorkspaceMessagePayload({
+          plaintext,
+          key: testEncKey,
+          keyVersion: testKeyVer,
+          aad: {
+            subjectId,
+            conversationId,
+            turnSequence: 1,
+            messageRole: "user",
+          },
+        });
+        return {
+          id: msgId,
+          subjectId,
+          conversationId,
+          turnSequence: 1,
+          messageRole: "user",
+          lifecycleStatus: "active",
+          keyVersion: testKeyVer,
+          algorithm: env.algorithm,
+          nonce: env.nonce,
+          ciphertext: env.ciphertext,
+          authTag: env.authTag,
+          createdAt: now,
+        };
+      };
+
+      const queryLog: string[] = [];
+      const service = createInMemoryManagementService({
+        projects: [
+          { id: projActiveId, subjectId: SUBJECT_A, lifecycleStatus: "active" },
+          { id: projArchivedId, subjectId: SUBJECT_A, lifecycleStatus: "archived" },
+          { id: projDeletedId, subjectId: SUBJECT_A, lifecycleStatus: "deleted" },
+          { id: projSubjectBId, subjectId: SUBJECT_B, lifecycleStatus: "active" },
+        ],
+        conversations: [
+          {
+            id: convUnderActiveProj,
+            subjectId: SUBJECT_A,
+            projectId: projActiveId,
+            scopeKind: "project",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: convUnderArchivedProj,
+            subjectId: SUBJECT_A,
+            projectId: projArchivedId,
+            scopeKind: "project",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: convUnderDeletedProj,
+            subjectId: SUBJECT_A,
+            projectId: projDeletedId,
+            scopeKind: "project",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: convGeneral,
+            subjectId: SUBJECT_A,
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: convSubjectB,
+            subjectId: SUBJECT_B,
+            projectId: projSubjectBId,
+            scopeKind: "project",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: convMismatchedProjOwner,
+            subjectId: SUBJECT_A,
+            projectId: projSubjectBId,
+            scopeKind: "project",
+            lastTurnSequence: 1,
+            lifecycleStatus: "active",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        messages: [
+          makeEncryptedUserMsg(
+            "44444444-4444-4444-8444-444444444401",
+            SUBJECT_A,
+            convUnderActiveProj,
+            "Mensaje bajo proyecto activo"
+          ),
+          makeEncryptedUserMsg(
+            "44444444-4444-4444-8444-444444444402",
+            SUBJECT_A,
+            convUnderArchivedProj,
+            "Mensaje bajo proyecto archivado"
+          ),
+          makeEncryptedUserMsg(
+            "44444444-4444-4444-8444-444444444403",
+            SUBJECT_A,
+            convUnderDeletedProj,
+            "Mensaje bajo proyecto eliminado"
+          ),
+          makeEncryptedUserMsg(
+            "44444444-4444-4444-8444-444444444404",
+            SUBJECT_A,
+            convGeneral,
+            "Mensaje en conversación general"
+          ),
+        ],
+        queryLog,
+      });
+
+      // 1. Proyecto activo + conversación activa -> permitido
+      const getActiveRes = await service.getConversation(SUBJECT_A, convUnderActiveProj);
+      expect(getActiveRes.kind).toBe("success");
+      if (getActiveRes.kind === "success") {
+        expect(getActiveRes.conversation.id).toBe(convUnderActiveProj);
+        expect(getActiveRes.conversation.scopeKind).toBe("project");
+        expect(getActiveRes.conversation.projectId).toBe(projActiveId);
+      }
+
+      const listActiveMsgs = await service.listMessages(SUBJECT_A, convUnderActiveProj, {
+        limit: 20,
+        direction: "asc",
+      });
+      expect(listActiveMsgs.kind).toBe("success");
+      if (listActiveMsgs.kind === "success") {
+        expect(listActiveMsgs.items).toHaveLength(1);
+        expect(listActiveMsgs.items[0]?.content).toBe("Mensaje bajo proyecto activo");
+      }
+
+      // 2. Proyecto archivado + conversación con estado activo -> rechazado (conversation_not_found, sin leer mensajes)
+      queryLog.length = 0;
+      const getArchivedProjRes = await service.getConversation(
+        SUBJECT_A,
+        convUnderArchivedProj
+      );
+      expect(getArchivedProjRes).toEqual({ kind: "conversation_not_found" });
+
+      const listArchivedProjMsgs = await service.listMessages(
+        SUBJECT_A,
+        convUnderArchivedProj,
+        { limit: 20, direction: "asc" }
+      );
+      expect(listArchivedProjMsgs).toEqual({ kind: "conversation_not_found" });
+      expect(
+        queryLog.some((q) => q.toLowerCase().includes('from "workspace_private"."messages"'))
+      ).toBe(false);
+
+      // 3. Proyecto deleted + conversación con estado activo -> rechazado (conversation_not_found, sin leer mensajes)
+      queryLog.length = 0;
+      const getDeletedProjRes = await service.getConversation(
+        SUBJECT_A,
+        convUnderDeletedProj
+      );
+      expect(getDeletedProjRes).toEqual({ kind: "conversation_not_found" });
+
+      const listDeletedProjMsgs = await service.listMessages(
+        SUBJECT_A,
+        convUnderDeletedProj,
+        { limit: 20, direction: "asc" }
+      );
+      expect(listDeletedProjMsgs).toEqual({ kind: "conversation_not_found" });
+      expect(
+        queryLog.some((q) => q.toLowerCase().includes('from "workspace_private"."messages"'))
+      ).toBe(false);
+
+      // 4. Conversación general sin proyecto -> permitida sin consultar workspace_private.projects
+      queryLog.length = 0;
+      const getGeneralRes = await service.getConversation(SUBJECT_A, convGeneral);
+      expect(getGeneralRes.kind).toBe("success");
+      if (getGeneralRes.kind === "success") {
+        expect(getGeneralRes.conversation.scopeKind).toBe("general");
+        expect(getGeneralRes.conversation.projectId).toBeNull();
+      }
+      const listGeneralMsgs = await service.listMessages(SUBJECT_A, convGeneral, {
+        limit: 20,
+        direction: "asc",
+      });
+      expect(listGeneralMsgs.kind).toBe("success");
+      if (listGeneralMsgs.kind === "success") {
+        expect(listGeneralMsgs.items).toHaveLength(1);
+        expect(listGeneralMsgs.items[0]?.content).toBe("Mensaje en conversación general");
+      }
+      expect(
+        queryLog.some((q) => q.toLowerCase().includes('from "workspace_private"."projects"'))
+      ).toBe(false);
+
+      // 9. Sujeto A intentando acceder a conversación o proyecto de Sujeto B -> rechazado sin filtrar existencia
+      expect(await service.getConversation(SUBJECT_A, convSubjectB)).toEqual({
+        kind: "conversation_not_found",
+      });
+      expect(
+        await service.listMessages(SUBJECT_A, convSubjectB, {
+          limit: 20,
+          direction: "asc",
+        })
+      ).toEqual({ kind: "conversation_not_found" });
+
+      expect(await service.getConversation(SUBJECT_A, convMismatchedProjOwner)).toEqual({
+        kind: "conversation_not_found",
+      });
+      expect(
+        await service.listMessages(SUBJECT_A, convMismatchedProjOwner, {
+          limit: 20,
+          direction: "asc",
+        })
+      ).toEqual({ kind: "conversation_not_found" });
+    });
+  });
+
   // =========================================================================
   // II. PRUEBAS FÍSICAS SOBRE POSTGRESQL 17 DOCKER (VERIFIED_ON_REAL_POSTGRESQL)
   // =========================================================================
@@ -1997,6 +2429,62 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
           expect(postTxItems[1]?.content).toBe("¿Cuál es el plazo de prescripción civil ordinario?");
           expect(postTxItems[2]?.turnSequence).toBe(3);
           expect(postTxItems[2]?.messageRole).toBe("assistant");
+
+          // EVII-04-PRIVACY-03-PHASE-A1: Verificación física de guardia de proyecto padre (archived y deleted)
+          await adminReserved`
+            UPDATE workspace_private.projects
+            SET lifecycle_status = 'archived'
+            WHERE id = ${physProjA1}
+          `;
+
+          const resConvUnderArchivedProj = await bundleA.detailHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdConvIdA1}`, "GET"),
+            { params: { conversationId: createdConvIdA1 } }
+          );
+          expect(resConvUnderArchivedProj.status).toBe(404);
+          expect((await parseResponseBody(resConvUnderArchivedProj)).error?.code).toBe(
+            "conversation_not_found"
+          );
+
+          const resMsgsUnderArchivedProj = await bundleA.messagesHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdConvIdA1}/messages`, "GET"),
+            { params: { conversationId: createdConvIdA1 } }
+          );
+          expect(resMsgsUnderArchivedProj.status).toBe(404);
+          expect((await parseResponseBody(resMsgsUnderArchivedProj)).error?.code).toBe(
+            "conversation_not_found"
+          );
+
+          await adminReserved`
+            UPDATE workspace_private.projects
+            SET lifecycle_status = 'deleted'
+            WHERE id = ${physProjA1}
+          `;
+
+          const resConvUnderDeletedProj = await bundleA.detailHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdConvIdA1}`, "GET"),
+            { params: { conversationId: createdConvIdA1 } }
+          );
+          expect(resConvUnderDeletedProj.status).toBe(404);
+          expect((await parseResponseBody(resConvUnderDeletedProj)).error?.code).toBe(
+            "conversation_not_found"
+          );
+
+          const resMsgsUnderDeletedProj = await bundleA.messagesHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdConvIdA1}/messages`, "GET"),
+            { params: { conversationId: createdConvIdA1 } }
+          );
+          expect(resMsgsUnderDeletedProj.status).toBe(404);
+          expect((await parseResponseBody(resMsgsUnderDeletedProj)).error?.code).toBe(
+            "conversation_not_found"
+          );
+
+          // Conversación general continúa accesible independientemente del estado de proyectos
+          const resGenStillAccessible = await bundleA.detailHandler(
+            makeJsonRequest(`https://www.buholex.com/api/workspace/conversations/${createdGenConvId1}`, "GET"),
+            { params: { conversationId: createdGenConvId1 } }
+          );
+          expect(resGenStillAccessible.status).toBe(200);
         } finally {
           try {
             await adminReserved.unsafe(`

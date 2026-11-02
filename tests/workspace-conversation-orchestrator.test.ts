@@ -577,6 +577,722 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
       )
     ).toThrow(WorkspaceAssistantPayloadParsingError);
   });
+
+  it("EVII-04-PRIVACY-03-PHASE-A1: aplica guardia de proyecto padre, bloquea replay de conversaciones/proyectos inactivos y bloquea recuperación de respuestas finalizadas con recursos o mensajes assistant inactivos sin descifrar ni despachar", async () => {
+    const SUBJECT_A = "11111111-1111-4111-8111-111111111111";
+    const SUBJECT_B = "22222222-2222-4222-8222-222222222222";
+    const testKey = Buffer.from(
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "hex"
+    );
+    const testKeyVersion = "key_v1";
+    const testFingerprintSecret =
+      "test_super_secret_fingerprint_key_at_least_32_bytes";
+    const testTokenSecret =
+      "test_super_secret_token_key_at_least_32_bytes_length";
+    const fixedNow = new Date("2026-10-30T12:00:00.000Z");
+
+    interface MockProject {
+      id: string;
+      subjectId: string;
+      lifecycleStatus: string;
+    }
+
+    interface MockConversation {
+      id: string;
+      subjectId: string;
+      scopeKind: string;
+      projectId: string | null;
+      lastTurnSequence: number;
+      lifecycleStatus: string;
+    }
+
+    interface MockOperation {
+      id: string;
+      subjectId: string;
+      idempotencyKey: string;
+      status: string;
+      userQuotaStatus: string;
+      requestFingerprint: string;
+    }
+
+    interface MockMessage {
+      id: string;
+      subjectId: string;
+      conversationId: string;
+      operationId: string;
+      turnSequence: number;
+      messageRole: "user" | "assistant";
+      lifecycleStatus: string;
+      keyVersion: string;
+      algorithm: string;
+      nonce: string;
+      ciphertext: string;
+      authTag: string;
+      createdAt: Date;
+    }
+
+    const projActive = "22222222-2222-4222-8222-222222222201";
+    const projArchived = "22222222-2222-4222-8222-222222222202";
+    const projDeleted = "22222222-2222-4222-8222-222222222203";
+    const projSubB = "22222222-2222-4222-8222-222222222204";
+
+    const convActiveProj = "33333333-3333-4333-8333-333333333301";
+    const convArchivedProj = "33333333-3333-4333-8333-333333333302";
+    const convDeletedProj = "33333333-3333-4333-8333-333333333303";
+    const convGeneral = "33333333-3333-4333-8333-333333333304";
+    const convSubB = "33333333-3333-4333-8333-333333333305";
+
+    const opCompletedId = "77777777-7777-4777-8777-777777777701";
+    const msgUserId = "88888888-8888-4888-8888-888888888801";
+    const msgAssistantId = "88888888-8888-4888-8888-888888888802";
+    const msgGenUserId = "88888888-8888-4888-8888-888888888803";
+    const opGenId = "77777777-7777-4777-8777-777777777702";
+
+    const originalText = "Consulta original completada";
+    const originalFp = computeWorkspaceRequestFingerprint({
+      subjectId: SUBJECT_A,
+      conversationId: convActiveProj,
+      messageText: originalText,
+      secret: testFingerprintSecret,
+    });
+
+    const userEnv = encryptWorkspaceMessagePayload({
+      plaintext: originalText,
+      key: testKey,
+      keyVersion: testKeyVersion,
+      aad: {
+        subjectId: SUBJECT_A,
+        conversationId: convActiveProj,
+        turnSequence: 1,
+        messageRole: "user",
+      },
+    });
+
+    const assistantPayloadJson = serializeWorkspaceAssistantEnvelope({
+      assistantText: "Respuesta finalizada protegida",
+      citations: [],
+    });
+    const assistantEnv = encryptWorkspaceMessagePayload({
+      plaintext: assistantPayloadJson,
+      key: testKey,
+      keyVersion: testKeyVersion,
+      aad: {
+        subjectId: SUBJECT_A,
+        conversationId: convActiveProj,
+        turnSequence: 2,
+        messageRole: "assistant",
+      },
+    });
+
+    const genUserEnv = encryptWorkspaceMessagePayload({
+      plaintext: "Mensaje en conversación general",
+      key: testKey,
+      keyVersion: testKeyVersion,
+      aad: {
+        subjectId: SUBJECT_A,
+        conversationId: convGeneral,
+        turnSequence: 1,
+        messageRole: "user",
+      },
+    });
+
+    const state = {
+      projects: [
+        { id: projActive, subjectId: SUBJECT_A, lifecycleStatus: "active" },
+        { id: projArchived, subjectId: SUBJECT_A, lifecycleStatus: "archived" },
+        { id: projDeleted, subjectId: SUBJECT_A, lifecycleStatus: "deleted" },
+        { id: projSubB, subjectId: SUBJECT_B, lifecycleStatus: "active" },
+      ] as MockProject[],
+      conversations: [
+        {
+          id: convActiveProj,
+          subjectId: SUBJECT_A,
+          scopeKind: "project",
+          projectId: projActive,
+          lastTurnSequence: 2,
+          lifecycleStatus: "active",
+        },
+        {
+          id: convArchivedProj,
+          subjectId: SUBJECT_A,
+          scopeKind: "project",
+          projectId: projArchived,
+          lastTurnSequence: 0,
+          lifecycleStatus: "active",
+        },
+        {
+          id: convDeletedProj,
+          subjectId: SUBJECT_A,
+          scopeKind: "project",
+          projectId: projDeleted,
+          lastTurnSequence: 0,
+          lifecycleStatus: "active",
+        },
+        {
+          id: convGeneral,
+          subjectId: SUBJECT_A,
+          scopeKind: "general",
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+        },
+        {
+          id: convSubB,
+          subjectId: SUBJECT_B,
+          scopeKind: "project",
+          projectId: projSubB,
+          lastTurnSequence: 0,
+          lifecycleStatus: "active",
+        },
+      ] as MockConversation[],
+      operations: [
+        {
+          id: opCompletedId,
+          subjectId: SUBJECT_A,
+          idempotencyKey: "idem_completed_turn_01",
+          status: "completed_success",
+          userQuotaStatus: "committed",
+          requestFingerprint: originalFp,
+        },
+      ] as MockOperation[],
+      messages: [
+        {
+          id: msgUserId,
+          subjectId: SUBJECT_A,
+          conversationId: convActiveProj,
+          operationId: opCompletedId,
+          turnSequence: 1,
+          messageRole: "user",
+          lifecycleStatus: "active",
+          keyVersion: testKeyVersion,
+          algorithm: userEnv.algorithm,
+          nonce: userEnv.nonce,
+          ciphertext: userEnv.ciphertext,
+          authTag: userEnv.authTag,
+          createdAt: fixedNow,
+        },
+        {
+          id: msgAssistantId,
+          subjectId: SUBJECT_A,
+          conversationId: convActiveProj,
+          operationId: opCompletedId,
+          turnSequence: 2,
+          messageRole: "assistant",
+          lifecycleStatus: "active",
+          keyVersion: testKeyVersion,
+          algorithm: assistantEnv.algorithm,
+          nonce: assistantEnv.nonce,
+          ciphertext: assistantEnv.ciphertext,
+          authTag: assistantEnv.authTag,
+          createdAt: fixedNow,
+        },
+        {
+          id: msgGenUserId,
+          subjectId: SUBJECT_A,
+          conversationId: convGeneral,
+          operationId: opGenId,
+          turnSequence: 1,
+          messageRole: "user",
+          lifecycleStatus: "active",
+          keyVersion: testKeyVersion,
+          algorithm: genUserEnv.algorithm,
+          nonce: genUserEnv.nonce,
+          ciphertext: genUserEnv.ciphertext,
+          authTag: genUserEnv.authTag,
+          createdAt: fixedNow,
+        },
+      ] as MockMessage[],
+      quotaMutations: 0,
+      queryLog: [] as string[],
+    };
+
+    const mockDb = drizzle.mock({ schema });
+
+    const executeQuery = (
+      query: string,
+      params: readonly unknown[]
+    ): { readonly objects: unknown[]; readonly values: unknown[][] } => {
+      state.queryLog.push(query);
+      const normalized = query.replace(/\s+/g, " ").trim().toLowerCase();
+
+      if (
+        normalized.startsWith("set local role") ||
+        normalized.includes("pg_advisory_xact_lock")
+      ) {
+        return { objects: [], values: [] };
+      }
+
+      if (normalized.includes('insert into "hermes_control"."subject_quota_usage"')) {
+        state.quotaMutations += 1;
+        return { objects: [], values: [] };
+      }
+
+      if (
+        normalized.startsWith("select") &&
+        normalized.includes('from "hermes_control"."analysis_operations"')
+      ) {
+        const subjectParam = String(params[0] ?? "");
+        const idemKeyParam = String(params[1] ?? "");
+        const matched = state.operations.filter(
+          (op) => op.subjectId === subjectParam && op.idempotencyKey === idemKeyParam
+        );
+        return {
+          objects: matched,
+          values: matched.map((op) => [
+            op.id,
+            op.status,
+            op.userQuotaStatus,
+            op.requestFingerprint,
+          ]),
+        };
+      }
+
+      if (
+        normalized.startsWith("select") &&
+        normalized.includes('from "workspace_private"."conversations"')
+      ) {
+        const convIdParam = String(params[0] ?? "");
+        const subjectParam = String(params[1] ?? "");
+        const matched = state.conversations.filter(
+          (c) => c.id === convIdParam && c.subjectId === subjectParam
+        );
+        const includesLastTurn = normalized.includes('"last_turn_sequence"');
+        return {
+          objects: matched,
+          values: matched.map((c) =>
+            includesLastTurn
+              ? [
+                  c.id,
+                  c.scopeKind,
+                  c.projectId,
+                  c.lastTurnSequence,
+                  c.lifecycleStatus,
+                ]
+              : [c.id, c.scopeKind, c.projectId, c.lifecycleStatus]
+          ),
+        };
+      }
+
+      if (
+        normalized.startsWith("select") &&
+        normalized.includes('from "workspace_private"."projects"')
+      ) {
+        const projIdParam = String(params[0] ?? "");
+        const subjectParam = String(params[1] ?? "");
+        const matched = state.projects.filter(
+          (p) => p.id === projIdParam && p.subjectId === subjectParam
+        );
+        return {
+          objects: matched,
+          values: matched.map((p) => [p.id, p.lifecycleStatus]),
+        };
+      }
+
+      if (
+        normalized.startsWith("select") &&
+        normalized.includes('from "workspace_private"."messages"')
+      ) {
+        // Case A: loadPersistedUserMessage (has 6 where params: id, opId, subjectId, convId, role, turnSeq, lifecycleStatus)
+        if (normalized.includes('"operation_id"') && params.length >= 6) {
+          const msgIdP = String(params[0] ?? "");
+          const opIdP = String(params[1] ?? "");
+          const subIdP = String(params[2] ?? "");
+          const convIdP = String(params[3] ?? "");
+          const roleP = String(params[4] ?? "");
+          const turnSeqP = Number(params[5] ?? 0);
+          const statusP = String(params[6] ?? "");
+          const matched = state.messages.filter(
+            (m) =>
+              m.id === msgIdP &&
+              m.operationId === opIdP &&
+              m.subjectId === subIdP &&
+              m.conversationId === convIdP &&
+              m.messageRole === roleP &&
+              m.turnSequence === turnSeqP &&
+              m.lifecycleStatus === statusP
+          );
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.operationId,
+              m.subjectId,
+              m.conversationId,
+              m.turnSequence,
+              m.messageRole,
+              m.lifecycleStatus,
+              m.keyVersion,
+              m.algorithm,
+              m.nonce,
+              m.ciphertext,
+              m.authTag,
+            ]),
+          };
+        }
+
+        // Case B: #retrieveAndReturnFinalizedResponse (where opId, subjectId, convId, role = 'assistant')
+        if (normalized.includes('"created_at"')) {
+          const opIdP = String(params[0] ?? "");
+          const subIdP = String(params[1] ?? "");
+          const convIdP = String(params[2] ?? "");
+          const roleP = String(params[3] ?? "");
+          const matched = state.messages.filter(
+            (m) =>
+              m.operationId === opIdP &&
+              m.subjectId === subIdP &&
+              m.conversationId === convIdP &&
+              m.messageRole === roleP
+          );
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.turnSequence,
+              m.lifecycleStatus,
+              m.keyVersion,
+              m.algorithm,
+              m.nonce,
+              m.ciphertext,
+              m.authTag,
+              m.createdAt,
+            ]),
+          };
+        }
+
+        // Case C: loadAuthorizedContext (where convId, subjectId, lifecycleStatus = 'active', turnSequence < currentTurnSequence)
+        if (normalized.includes('order by')) {
+          const convIdP = String(params[0] ?? "");
+          const subIdP = String(params[1] ?? "");
+          const statusP = String(params[2] ?? "");
+          const ltTurnP = Number(params[3] ?? 0);
+          const matched = state.messages
+            .filter(
+              (m) =>
+                m.conversationId === convIdP &&
+                m.subjectId === subIdP &&
+                m.lifecycleStatus === statusP &&
+                m.turnSequence < ltTurnP
+            )
+            .sort((a, b) => a.turnSequence - b.turnSequence);
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.turnSequence,
+              m.messageRole,
+              m.keyVersion,
+              m.algorithm,
+              m.nonce,
+              m.ciphertext,
+              m.authTag,
+            ]),
+          };
+        }
+
+        // Case D: TX1 Step 1 user message lookup (where subjectId, opId, role = 'user')
+        const subIdP = String(params[0] ?? "");
+        const opIdP = String(params[1] ?? "");
+        const roleP = String(params[2] ?? "");
+        const matched = state.messages.filter(
+          (m) =>
+            m.subjectId === subIdP &&
+            m.operationId === opIdP &&
+            m.messageRole === roleP
+        );
+        return {
+          objects: matched,
+          values: matched.map((m) => [
+            m.id,
+            m.conversationId,
+            m.turnSequence,
+            m.lifecycleStatus,
+          ]),
+        };
+      }
+
+      return { objects: [], values: [] };
+    };
+
+    for (const [key, val] of Object.entries(mockDb)) {
+      if (key === "$client" && typeof val === "object" && val !== null) {
+        Reflect.set(
+          val,
+          "begin",
+          async <T>(cb: (txClient: object) => Promise<T>): Promise<T> => cb(val)
+        );
+        Reflect.set(
+          val,
+          "unsafe",
+          (query: string, params: readonly unknown[] = []) => {
+            const res = executeQuery(query, params);
+            return Object.assign(Promise.resolve(res.objects), {
+              values: () => Promise.resolve(res.values),
+            });
+          }
+        );
+      }
+    }
+
+    const coordinator = new PostgresWorkspaceCrossSchemaCoordinator(mockDb);
+    const tx1Service = new PostgresWorkspaceTx1Service({
+      coordinator,
+      encryptionKey: testKey,
+      encryptionKeyVersion: testKeyVersion,
+      fingerprintSecret: testFingerprintSecret,
+      now: () => fixedNow,
+    });
+    const boundaryCoordinator = new PostgresHermesProviderBoundaryCoordinator({
+      db: mockDb,
+      now: () => fixedNow,
+    });
+    const quotaCoordinator = new PostgresHermesQuotaCoordinator({
+      db: mockDb,
+      now: () => fixedNow,
+    });
+    const simulatedProvider = new SimulatedWorkspaceConversationProvider({
+      responseText: "No debe despacharse",
+      model: "hermes-simulated-v1",
+    });
+    const tx2Service = new PostgresWorkspaceTx2Service({
+      db: mockDb,
+      boundaryCoordinator,
+      quotaCoordinator,
+      providerPort: simulatedProvider,
+      limits: {
+        concurrencyLimit: 5,
+        dailyProviderCallLimit: 20,
+        leaseTtlSeconds: 75,
+      },
+      tokenSecret: testTokenSecret,
+      now: () => fixedNow,
+    });
+    const tx3Service = new PostgresWorkspaceTx3Service({
+      coordinator,
+      encryptionKey: testKey,
+      encryptionKeyVersion: testKeyVersion,
+      tokenSecret: testTokenSecret,
+      now: () => fixedNow,
+    });
+    const orchestrator = new PostgresWorkspaceConversationOrchestrator({
+      tx1Service,
+      tx2Service,
+      tx3Service,
+      coordinator,
+      encryptionKey: testKey,
+      encryptionKeyVersion: testKeyVersion,
+      now: () => fixedNow,
+    });
+
+    // 1. Proyecto activo + conversación activa -> loadAuthorizedContext, loadPersistedUserMessage y replay finalizado exitosos
+    const ctxActive = await orchestrator.loadAuthorizedContext(
+      SUBJECT_A,
+      convActiveProj,
+      3
+    );
+    expect(ctxActive.history).toHaveLength(2);
+    expect(ctxActive.history[0]?.content).toBe(originalText);
+    expect(ctxActive.history[1]?.content).toBe("Respuesta finalizada protegida");
+
+    const loadedUserMsg = await orchestrator.loadPersistedUserMessage({
+      messageId: msgUserId,
+      operationId: opCompletedId,
+      subjectId: SUBJECT_A,
+      conversationId: convActiveProj,
+      turnSequence: 1,
+    });
+    expect(loadedUserMsg).toBe(originalText);
+
+    const replayActive = await orchestrator.processConversationMessage(SUBJECT_A, {
+      conversationId: convActiveProj,
+      messageText: originalText,
+      idempotencyKey: "idem_completed_turn_01",
+    });
+    expect(replayActive.kind).toBe("completed_success");
+    if (replayActive.kind === "completed_success") {
+      expect(replayActive.isReplay).toBe(true);
+      expect(replayActive.response.assistantText).toBe(
+        "Respuesta finalizada protegida"
+      );
+    }
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // 2. Proyecto archivado + conversación activa -> rechazado en loadAuthorizedContext, loadPersistedUserMessage y processConversationMessage
+    await expect(
+      orchestrator.loadAuthorizedContext(SUBJECT_A, convArchivedProj, 1)
+    ).rejects.toThrow(/conversation_inactive/);
+
+    const resArchivedProjTurn = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convArchivedProj,
+        messageText: "Nuevo mensaje bajo proyecto archivado",
+        idempotencyKey: "idem_archived_proj_turn",
+      }
+    );
+    expect(resArchivedProjTurn).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convArchivedProj,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // 3. Proyecto deleted + conversación activa -> rechazado en loadAuthorizedContext y processConversationMessage
+    await expect(
+      orchestrator.loadAuthorizedContext(SUBJECT_A, convDeletedProj, 1)
+    ).rejects.toThrow(/conversation_inactive/);
+
+    const resDeletedProjTurn = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convDeletedProj,
+        messageText: "Nuevo mensaje bajo proyecto eliminado",
+        idempotencyKey: "idem_deleted_proj_turn",
+      }
+    );
+    expect(resDeletedProjTurn).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convDeletedProj,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // 4. Conversación general sin proyecto -> permitida sin consultar workspace_private.projects
+    state.queryLog.length = 0;
+    const ctxGeneral = await orchestrator.loadAuthorizedContext(
+      SUBJECT_A,
+      convGeneral,
+      2
+    );
+    expect(ctxGeneral.history).toHaveLength(1);
+    expect(ctxGeneral.history[0]?.content).toBe(
+      "Mensaje en conversación general"
+    );
+    expect(
+      state.queryLog.some((q) =>
+        q.toLowerCase().includes('from "workspace_private"."projects"')
+      )
+    ).toBe(false);
+
+    // 8. Mensaje assistant inactivo durante recuperación finalizada -> no descifra ni devuelve contenido
+    const assistantMsgRef = state.messages.find((m) => m.id === msgAssistantId);
+    if (assistantMsgRef) {
+      assistantMsgRef.lifecycleStatus = "archived";
+      // Corromper ciphertext deliberadamente: si intentara descifrar devolvería finalization_failed en vez de conversation_inactive
+      assistantMsgRef.ciphertext = "corrupted_ciphertext_must_not_be_decrypted";
+    }
+
+    const replayWithInactiveAssistantMsg =
+      await orchestrator.processConversationMessage(SUBJECT_A, {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      });
+    expect(replayWithInactiveAssistantMsg).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // Restaurar mensaje assistant a active
+    if (assistantMsgRef) {
+      assistantMsgRef.lifecycleStatus = "active";
+      assistantMsgRef.ciphertext = assistantEnv.ciphertext;
+    }
+
+    // 5 & 7. Conversación archived con operación completed_success -> replay bloqueado sin descifrar ni despachar
+    const activeConvRef = state.conversations.find((c) => c.id === convActiveProj);
+    if (activeConvRef) {
+      activeConvRef.lifecycleStatus = "archived";
+    }
+    const replayArchivedConv = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayArchivedConv).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // 6. Conversación deleted con operación completed_success -> replay bloqueado sin descifrar ni despachar
+    if (activeConvRef) {
+      activeConvRef.lifecycleStatus = "deleted";
+    }
+    const replayDeletedConv = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayDeletedConv).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+
+    // Conversación activa pero proyecto padre pasa a archived o deleted -> replay bloqueado con conversation_inactive
+    const activeProjRef = state.projects.find((p) => p.id === projActive);
+    if (activeConvRef && activeProjRef) {
+      activeConvRef.lifecycleStatus = "active";
+      activeProjRef.lifecycleStatus = "archived";
+    }
+    const replayArchivedParentProj = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayArchivedParentProj).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+
+    if (activeProjRef) {
+      activeProjRef.lifecycleStatus = "deleted";
+    }
+    const replayDeletedParentProj = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayDeletedParentProj).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+
+    // 9. Sujeto A intentando acceder a conversación/proyecto de Sujeto B -> conversation_not_found
+    await expect(
+      orchestrator.loadAuthorizedContext(SUBJECT_A, convSubB, 1)
+    ).rejects.toThrow(/conversation_not_found/);
+
+    const crossSubRes = await orchestrator.processConversationMessage(SUBJECT_A, {
+      conversationId: convSubB,
+      messageText: "Intento de acceso a conversación ajena",
+      idempotencyKey: "idem_cross_sub_01",
+    });
+    expect(crossSubRes).toEqual({
+      kind: "conversation_not_found",
+      conversationId: convSubB,
+    });
+    expect(simulatedProvider.dispatchCount).toBe(0);
+    expect(state.quotaMutations).toBe(0);
+  });
 });
 
 describe("EVII-01B.3E: Real PostgreSQL 17 Physical Proofs (VERIFIED_ON_REAL_POSTGRESQL)", () => {
@@ -1719,6 +2435,175 @@ describe("EVII-01B.3E: Real PostgreSQL 17 Physical Proofs (VERIFIED_ON_REAL_POST
           // =========================================================================
           expect(resA.kind).toBe("completed_success");
           expect(resB.kind).toBe("completed_success");
+
+          // =========================================================================
+          // PRUEBA AA (EVII-04-PRIVACY-03-PHASE-A1): Guardia de proyecto padre,
+          // bloqueo de replay en conversaciones/proyectos inactivos y mensaje assistant inactivo
+          // =========================================================================
+          const phaseA1ProjId = "66666666-6666-4666-8666-666666666611";
+          const phaseA1ConvId = "66666666-6666-4666-8666-666666666612";
+          await adminSql`
+            INSERT INTO workspace_private.projects (
+              id, subject_id, lifecycle_status
+            ) VALUES (
+              ${phaseA1ProjId}, ${subjectA}, 'active'
+            )
+          `;
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${phaseA1ConvId}, ${subjectA}, 'project', ${phaseA1ProjId}, 0, 'active'
+            )
+          `;
+
+          const resPhaseA1Active = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resPhaseA1Active.kind).toBe("completed_success");
+
+          const dispatchCountBeforeInactive = simulatedProvider.dispatchCount;
+          const quotaSnapshotBeforeInactive = await adminSql`
+            SELECT reserved_units, committed_units, pending_units
+            FROM hermes_control.subject_quota_usage
+            WHERE subject_id = ${subjectA}
+          `;
+          const opSnapshotBeforeInactive =
+            resPhaseA1Active.kind === "completed_success"
+              ? await adminSql`
+                  SELECT status, user_quota_status, platform_cost_status
+                  FROM hermes_control.analysis_operations
+                  WHERE id = ${resPhaseA1Active.operationId}
+                `
+              : [];
+
+          // 1. Mensaje assistant inactivo (archived y deleted) durante replay finalizado -> conversation_inactive
+          if (resPhaseA1Active.kind === "completed_success") {
+            await adminSql`
+              UPDATE workspace_private.messages
+              SET lifecycle_status = 'archived'
+              WHERE id = ${resPhaseA1Active.assistantMessageId}
+            `;
+            const resInactiveAssistant = await orchestrator.processConversationMessage(subjectA, {
+              conversationId: phaseA1ConvId,
+              messageText: "Consulta inicial en proyecto activo",
+              idempotencyKey: "flow_phase_a1_idem_1",
+            });
+            expect(resInactiveAssistant.kind).toBe("conversation_inactive");
+            expect(simulatedProvider.dispatchCount).toBe(dispatchCountBeforeInactive);
+
+            await adminSql`
+              UPDATE workspace_private.messages
+              SET lifecycle_status = 'deleted'
+              WHERE id = ${resPhaseA1Active.assistantMessageId}
+            `;
+            const resDeletedAssistant = await orchestrator.processConversationMessage(subjectA, {
+              conversationId: phaseA1ConvId,
+              messageText: "Consulta inicial en proyecto activo",
+              idempotencyKey: "flow_phase_a1_idem_1",
+            });
+            expect(resDeletedAssistant.kind).toBe("conversation_inactive");
+            expect(simulatedProvider.dispatchCount).toBe(dispatchCountBeforeInactive);
+
+            await adminSql`
+              UPDATE workspace_private.messages
+              SET lifecycle_status = 'active'
+              WHERE id = ${resPhaseA1Active.assistantMessageId}
+            `;
+          }
+
+          // 2. Conversación archived y deleted con proyecto activo -> bloquea replay sin devolver contenido
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'archived'
+            WHERE id = ${phaseA1ConvId}
+          `;
+          const resReplayArchivedConv = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resReplayArchivedConv.kind).toBe("conversation_inactive");
+
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'deleted'
+            WHERE id = ${phaseA1ConvId}
+          `;
+          const resReplayDeletedConv = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resReplayDeletedConv.kind).toBe("conversation_inactive");
+
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'active'
+            WHERE id = ${phaseA1ConvId}
+          `;
+
+          // 3. Proyecto padre archivado -> bloquea replay y bloquea nuevo turno
+          await adminSql`
+            UPDATE workspace_private.projects
+            SET lifecycle_status = 'archived'
+            WHERE id = ${phaseA1ProjId}
+          `;
+          const resReplayArchivedProj = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resReplayArchivedProj.kind).toBe("conversation_inactive");
+
+          const resNewTurnArchivedProj = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Nuevo turno bajo proyecto archivado",
+            idempotencyKey: "flow_phase_a1_idem_2",
+          });
+          expect(resNewTurnArchivedProj.kind).toBe("conversation_inactive");
+          expect(simulatedProvider.dispatchCount).toBe(dispatchCountBeforeInactive);
+
+          // 4. Proyecto padre deleted -> bloquea replay y nuevo turno
+          await adminSql`
+            UPDATE workspace_private.projects
+            SET lifecycle_status = 'deleted'
+            WHERE id = ${phaseA1ProjId}
+          `;
+          const resReplayDeletedProj = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resReplayDeletedProj.kind).toBe("conversation_inactive");
+          expect(simulatedProvider.dispatchCount).toBe(dispatchCountBeforeInactive);
+
+          // 5. Aislamiento entre sujetos: Subject B no puede acceder ni hacer replay sobre phaseA1ConvId
+          const resCrossSubjectPhaseA1 = await orchestrator.processConversationMessage(subjectB, {
+            conversationId: phaseA1ConvId,
+            messageText: "Consulta inicial en proyecto activo",
+            idempotencyKey: "flow_phase_a1_idem_1",
+          });
+          expect(resCrossSubjectPhaseA1.kind).toBe("conversation_not_found");
+
+          // 6. Cuotas y estados históricos inalterados tras todos los rechazos de replay/inactividad
+          const quotaSnapshotAfterInactive = await adminSql`
+            SELECT reserved_units, committed_units, pending_units
+            FROM hermes_control.subject_quota_usage
+            WHERE subject_id = ${subjectA}
+          `;
+          expect(quotaSnapshotAfterInactive).toEqual(quotaSnapshotBeforeInactive);
+
+          if (resPhaseA1Active.kind === "completed_success") {
+            const opSnapshotAfterInactive = await adminSql`
+              SELECT status, user_quota_status, platform_cost_status
+              FROM hermes_control.analysis_operations
+              WHERE id = ${resPhaseA1Active.operationId}
+            `;
+            expect(opSnapshotAfterInactive).toEqual(opSnapshotBeforeInactive);
+          }
         }
       );
     }

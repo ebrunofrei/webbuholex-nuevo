@@ -22,6 +22,7 @@ import {
 import {
   workspaceConversations,
   workspaceMessages,
+  workspaceProjects,
 } from "@/database/schema/workspace-private";
 import {
   encryptWorkspaceMessagePayload,
@@ -203,7 +204,9 @@ export class PostgresWorkspaceTx1Service {
           const existingMsgs = await tx
             .select({
               id: workspaceMessages.id,
+              conversationId: workspaceMessages.conversationId,
               turnSequence: workspaceMessages.turnSequence,
+              lifecycleStatus: workspaceMessages.lifecycleStatus,
             })
             .from(workspaceMessages)
             .where(
@@ -224,6 +227,10 @@ export class PostgresWorkspaceTx1Service {
             );
           }
 
+          if (existingMsg.conversationId !== input.conversationId) {
+            throw new WorkspaceConversationIdempotencyConflictError(existingOp.id);
+          }
+
           if (
             !isHermesOperationStatus(existingOp.status) ||
             !isHermesUserQuotaStatus(existingOp.userQuotaStatus)
@@ -232,6 +239,82 @@ export class PostgresWorkspaceTx1Service {
               existingOp.id,
               "operation_status_invalid"
             );
+          }
+
+          // Verify conversation and parent project (when scope_kind = 'project') are owned and active
+          // before returning any replay that exposes content or enables operational continuation.
+          const replayConvs = await tx
+            .select({
+              id: workspaceConversations.id,
+              scopeKind: workspaceConversations.scopeKind,
+              projectId: workspaceConversations.projectId,
+              lifecycleStatus: workspaceConversations.lifecycleStatus,
+            })
+            .from(workspaceConversations)
+            .where(
+              and(
+                eq(workspaceConversations.id, input.conversationId),
+                eq(workspaceConversations.subjectId, subjectId)
+              )
+            )
+            .for("update");
+
+          const replayConv = replayConvs[0];
+          if (!replayConv) {
+            throw new WorkspaceConversationOwnershipError(
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+
+          if (replayConv.scopeKind === "general") {
+            if (replayConv.projectId !== null) {
+              throw new WorkspaceConversationConsistencyError(
+                existingOp.id,
+                "invalid_general_conversation_scope"
+              );
+            }
+          } else if (replayConv.scopeKind === "project") {
+            if (!replayConv.projectId) {
+              throw new WorkspaceConversationConsistencyError(
+                existingOp.id,
+                "invalid_project_conversation_scope"
+              );
+            }
+            const replayProjects = await tx
+              .select({
+                id: workspaceProjects.id,
+                lifecycleStatus: workspaceProjects.lifecycleStatus,
+              })
+              .from(workspaceProjects)
+              .where(
+                and(
+                  eq(workspaceProjects.id, replayConv.projectId),
+                  eq(workspaceProjects.subjectId, subjectId)
+                )
+              )
+              .limit(1);
+
+            const replayProject = replayProjects[0];
+            if (!replayProject) {
+              throw new WorkspaceConversationOwnershipError(
+                "conversation_not_found_or_unauthorized"
+              );
+            }
+            if (replayProject.lifecycleStatus !== "active") {
+              throw new WorkspaceConversationOwnershipError("conversation_inactive");
+            }
+          } else {
+            throw new WorkspaceConversationConsistencyError(
+              existingOp.id,
+              "invalid_conversation_scope_kind"
+            );
+          }
+
+          if (
+            replayConv.lifecycleStatus !== "active" ||
+            existingMsg.lifecycleStatus !== "active"
+          ) {
+            throw new WorkspaceConversationOwnershipError("conversation_inactive");
           }
 
           const isCompleted =
@@ -250,10 +333,12 @@ export class PostgresWorkspaceTx1Service {
           };
         }
 
-        // Step 2: Conversation Ownership & Serialization Lock (FOR UPDATE)
+        // Step 2: Conversation Ownership, Parent Project Guard & Serialization Lock (FOR UPDATE)
         const lockedConvs = await tx
           .select({
             id: workspaceConversations.id,
+            scopeKind: workspaceConversations.scopeKind,
+            projectId: workspaceConversations.projectId,
             lastTurnSequence: workspaceConversations.lastTurnSequence,
             lifecycleStatus: workspaceConversations.lifecycleStatus,
           })
@@ -268,6 +353,47 @@ export class PostgresWorkspaceTx1Service {
 
         const conversation = lockedConvs[0];
         if (!conversation) {
+          throw new WorkspaceConversationOwnershipError(
+            "conversation_not_found_or_unauthorized"
+          );
+        }
+
+        if (conversation.scopeKind === "general") {
+          if (conversation.projectId !== null) {
+            throw new WorkspaceConversationOwnershipError(
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+        } else if (conversation.scopeKind === "project") {
+          if (!conversation.projectId) {
+            throw new WorkspaceConversationOwnershipError(
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          const parentProjects = await tx
+            .select({
+              id: workspaceProjects.id,
+              lifecycleStatus: workspaceProjects.lifecycleStatus,
+            })
+            .from(workspaceProjects)
+            .where(
+              and(
+                eq(workspaceProjects.id, conversation.projectId),
+                eq(workspaceProjects.subjectId, subjectId)
+              )
+            )
+            .limit(1);
+
+          const parentProject = parentProjects[0];
+          if (!parentProject) {
+            throw new WorkspaceConversationOwnershipError(
+              "conversation_not_found_or_unauthorized"
+            );
+          }
+          if (parentProject.lifecycleStatus !== "active") {
+            throw new WorkspaceConversationOwnershipError("conversation_inactive");
+          }
+        } else {
           throw new WorkspaceConversationOwnershipError(
             "conversation_not_found_or_unauthorized"
           );
