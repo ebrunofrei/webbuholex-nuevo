@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { WorkspaceAssistantResponseContent } from "@/lib/workspace/workspace-conversation-orchestrator-types";
-import type { WorkspaceConversationScopeContract } from "@/database/schema/workspace-private";
+import type {
+  WorkspaceConversationScopeContract,
+  WorkspaceLifecycleStatus,
+} from "@/database/schema/workspace-private";
 
 export const createWorkspaceConversationSchema = z
   .union([
@@ -155,7 +158,7 @@ export type WorkspaceConversationSummary =
       readonly projectId: null;
       readonly scopeKind: "general";
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     }
@@ -164,7 +167,7 @@ export type WorkspaceConversationSummary =
       readonly projectId: string;
       readonly scopeKind: "project";
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     };
@@ -175,7 +178,7 @@ export type WorkspaceConversationDetail =
       readonly projectId: null;
       readonly scopeKind: "general";
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     }
@@ -184,7 +187,7 @@ export type WorkspaceConversationDetail =
       readonly projectId: string;
       readonly scopeKind: "project";
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     };

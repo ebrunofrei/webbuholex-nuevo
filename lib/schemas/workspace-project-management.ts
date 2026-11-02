@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WorkspaceLifecycleStatus } from "@/database/schema/workspace-private";
 
 export const createWorkspaceProjectSchema = z.object({
   name: z
@@ -111,7 +112,7 @@ export interface WorkspaceProjectSummary {
   readonly id: string;
   readonly name: string;
   readonly description: string | null;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
+  readonly lifecycleStatus: WorkspaceLifecycleStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -120,7 +121,7 @@ export interface WorkspaceProjectDetail {
   readonly id: string;
   readonly name: string;
   readonly description: string | null;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
+  readonly lifecycleStatus: WorkspaceLifecycleStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }

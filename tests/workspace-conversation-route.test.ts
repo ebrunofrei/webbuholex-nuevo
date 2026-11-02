@@ -901,6 +901,7 @@ describe("EVII-01B.3F — Exposición Autenticada del Motor Conversacional Herme
       "0050_provider_daily_usage_workspace_conversation.sql",
       "0051_analysis_operations_dispatch_consumption.sql",
       "0052_workspace_coordinator_lease_finalization.sql",
+      "0054_workspace_lifecycle_states.sql",
     ] as const;
 
     const WORKSPACE_CANONICAL_LOCK_NAMESPACE = "jurisprudence_harness" as const;

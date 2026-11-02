@@ -20,6 +20,7 @@ export const workspacePrivateSchema = pgSchema("workspace_private");
 export const WORKSPACE_LIFECYCLE_STATUSES = [
   "active",
   "archived",
+  "deletion_requested",
   "deleted",
 ] as const;
 
@@ -29,7 +30,12 @@ export type WorkspaceLifecycleStatus =
 export function isWorkspaceLifecycleStatus(
   value: unknown
 ): value is WorkspaceLifecycleStatus {
-  return value === "active" || value === "archived" || value === "deleted";
+  return (
+    value === "active" ||
+    value === "archived" ||
+    value === "deletion_requested" ||
+    value === "deleted"
+  );
 }
 
 export const WORKSPACE_CONVERSATION_SCOPE_KINDS = [
@@ -111,11 +117,16 @@ export const workspaceProjects = workspacePrivateSchema.table(
       .default("Proyecto sin título"),
     description: text("description"),
     lifecycleStatus: varchar("lifecycle_status", {
-      length: 16,
+      length: 32,
       enum: WORKSPACE_LIFECYCLE_STATUSES,
     })
       .notNull()
       .default("active"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletionRequestedAt: timestamp("deletion_requested_at", {
+      withTimezone: true,
+    }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -127,7 +138,11 @@ export const workspaceProjects = workspacePrivateSchema.table(
     unique("projects_id_subject_id_uniq").on(table.id, table.subjectId),
     check(
       "projects_lifecycle_status_check",
-      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deletion_requested', 'deleted')`
+    ),
+    check(
+      "projects_lifecycle_timestamps_check",
+      sql`(${table.lifecycleStatus} = 'active' AND ${table.archivedAt} IS NULL AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'archived' AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deletion_requested' AND ${table.deletionRequestedAt} IS NOT NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deleted')`
     ),
     index("projects_subject_lifecycle_updated_idx").on(
       table.subjectId,
@@ -165,11 +180,16 @@ export const workspaceConversations = workspacePrivateSchema.table(
     projectId: uuid("project_id"),
     lastTurnSequence: integer("last_turn_sequence").notNull().default(0),
     lifecycleStatus: varchar("lifecycle_status", {
-      length: 16,
+      length: 32,
       enum: WORKSPACE_LIFECYCLE_STATUSES,
     })
       .notNull()
       .default("active"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletionRequestedAt: timestamp("deletion_requested_at", {
+      withTimezone: true,
+    }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -200,7 +220,11 @@ export const workspaceConversations = workspacePrivateSchema.table(
     ),
     check(
       "conversations_lifecycle_status_check",
-      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deletion_requested', 'deleted')`
+    ),
+    check(
+      "conversations_lifecycle_timestamps_check",
+      sql`(${table.lifecycleStatus} = 'active' AND ${table.archivedAt} IS NULL AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'archived' AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deletion_requested' AND ${table.deletionRequestedAt} IS NOT NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deleted')`
     ),
     index("conversations_subject_scope_updated_idx").on(
       table.subjectId,
@@ -228,6 +252,7 @@ export function isWorkspaceMessageRole(
 export const WORKSPACE_MESSAGE_LIFECYCLE_STATUSES = [
   "active",
   "archived",
+  "deletion_requested",
   "deleted",
 ] as const;
 
@@ -237,7 +262,12 @@ export type WorkspaceMessageLifecycleStatus =
 export function isWorkspaceMessageLifecycleStatus(
   value: unknown
 ): value is WorkspaceMessageLifecycleStatus {
-  return value === "active" || value === "archived" || value === "deleted";
+  return (
+    value === "active" ||
+    value === "archived" ||
+    value === "deletion_requested" ||
+    value === "deleted"
+  );
 }
 
 export const WORKSPACE_MESSAGE_ENCRYPTION_ALGORITHMS = [
@@ -287,11 +317,16 @@ export const workspaceMessages = workspacePrivateSchema.table(
       enum: WORKSPACE_MESSAGE_ROLES,
     }).notNull(),
     lifecycleStatus: varchar("lifecycle_status", {
-      length: 16,
+      length: 32,
       enum: WORKSPACE_MESSAGE_LIFECYCLE_STATUSES,
     })
       .notNull()
       .default("active"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    deletionRequestedAt: timestamp("deletion_requested_at", {
+      withTimezone: true,
+    }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     keyVersion: varchar("key_version", { length: 32 }).notNull(),
     algorithm: varchar("algorithm", {
       length: 32,
@@ -343,7 +378,11 @@ export const workspaceMessages = workspacePrivateSchema.table(
     ),
     check(
       "messages_lifecycle_status_check",
-      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deleted')`
+      sql`${table.lifecycleStatus} IN ('active', 'archived', 'deletion_requested', 'deleted')`
+    ),
+    check(
+      "messages_lifecycle_timestamps_check",
+      sql`(${table.lifecycleStatus} = 'active' AND ${table.archivedAt} IS NULL AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'archived' AND ${table.deletionRequestedAt} IS NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deletion_requested' AND ${table.deletionRequestedAt} IS NOT NULL AND ${table.deletedAt} IS NULL) OR (${table.lifecycleStatus} = 'deleted')`
     ),
     check(
       "messages_algorithm_check",

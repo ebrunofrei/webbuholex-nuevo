@@ -1572,6 +1572,7 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
       "0051_analysis_operations_dispatch_consumption.sql",
       "0052_workspace_coordinator_lease_finalization.sql",
       "0053_workspace_project_metadata.sql",
+      "0054_workspace_lifecycle_states.sql",
     ] as const;
 
     const WORKSPACE_CANONICAL_LOCK_NAMESPACE = "jurisprudence_harness" as const;

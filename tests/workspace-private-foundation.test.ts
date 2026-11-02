@@ -1335,6 +1335,7 @@ describe("EVII-01A / EVII-01A-FIX-01: Workspace Private PostgreSQL Foundation, L
       expect(WORKSPACE_LIFECYCLE_STATUSES).toEqual([
         "active",
         "archived",
+        "deletion_requested",
         "deleted",
       ]);
 

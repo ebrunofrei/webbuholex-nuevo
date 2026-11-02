@@ -984,6 +984,9 @@ describe("EVII-01B.1: Workspace Private Messages Structural Persistence & Encryp
         "turn_sequence",
         "message_role",
         "lifecycle_status",
+        "archived_at",
+        "deletion_requested_at",
+        "deleted_at",
         "key_version",
         "algorithm",
         "nonce",
@@ -1054,16 +1057,19 @@ describe("EVII-01B.1: Workspace Private Messages Structural Persistence & Encryp
       expect(WORKSPACE_MESSAGE_LIFECYCLE_STATUSES).toEqual([
         "active",
         "archived",
+        "deletion_requested",
         "deleted",
       ]);
 
       expect(isWorkspaceMessageLifecycleStatus("active")).toBe(true);
       expect(isWorkspaceMessageLifecycleStatus("archived")).toBe(true);
+      expect(isWorkspaceMessageLifecycleStatus("deletion_requested")).toBe(true);
       expect(isWorkspaceMessageLifecycleStatus("deleted")).toBe(true);
       expect(isWorkspaceMessageLifecycleStatus("pending")).toBe(false);
       expect(isWorkspaceMessageLifecycleStatus("purged")).toBe(false);
 
       expect(workspaceMessageLifecycleStatusSchema.safeParse("active").success).toBe(true);
+      expect(workspaceMessageLifecycleStatusSchema.safeParse("deletion_requested").success).toBe(true);
       expect(workspaceMessageLifecycleStatusSchema.safeParse("other").success).toBe(false);
     });
 
