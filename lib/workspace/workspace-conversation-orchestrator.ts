@@ -22,6 +22,7 @@ import {
   workspaceMessages,
   workspaceProjects,
 } from "@/database/schema/workspace-private";
+import { analysisOperations } from "@/database/schema/hermes-control";
 import {
   decryptWorkspaceMessagePayload,
   WORKSPACE_MESSAGE_KEY_BYTES,
@@ -57,6 +58,7 @@ import {
   WorkspaceConversationQuotaExhaustedError,
   WorkspaceConversationEntitlementError,
   WorkspaceConversationValidationError,
+  WORKSPACE_CONVERSATION_FEATURE,
   type WorkspaceTx1ExecutionResult,
 } from "./workspace-conversation-types";
 
@@ -69,6 +71,7 @@ export interface WorkspaceConversationOrchestratorDependencies {
   readonly encryptionKeyVersion: string;
   readonly contextLimits?: WorkspaceConversationContextLimits | undefined;
   readonly now?: (() => Date) | undefined;
+  readonly onReplayLocked?: (() => Promise<void> | void) | undefined;
 }
 
 interface ResolvedContextLimits {
@@ -85,6 +88,7 @@ export class PostgresWorkspaceConversationOrchestrator {
   readonly #encryptionKeyVersion: string;
   readonly #contextLimits: ResolvedContextLimits;
   readonly #now: () => Date;
+  readonly #onReplayLocked?: (() => Promise<void> | void) | undefined;
 
   constructor(deps: WorkspaceConversationOrchestratorDependencies) {
     if (!deps.tx1Service) {
@@ -135,6 +139,7 @@ export class PostgresWorkspaceConversationOrchestrator {
         DEFAULT_CONTEXT_LIMITS.maxContextCharacters,
     };
     this.#now = deps.now ?? (() => new Date());
+    this.#onReplayLocked = deps.onReplayLocked;
   }
 
   /**
@@ -937,6 +942,13 @@ export class PostgresWorkspaceConversationOrchestrator {
       };
     }
 
+    if (tx3Res.kind === "discarded_inactive") {
+      return {
+        kind: "conversation_inactive",
+        conversationId: input.conversationId,
+      };
+    }
+
     if (tx3Res.kind === "already_finalized") {
       return await this.#retrieveAndReturnFinalizedResponse({
         operationId: tx3Res.operationId,
@@ -974,7 +986,7 @@ export class PostgresWorkspaceConversationOrchestrator {
   /**
    * Safely retrieves and decrypts the assistant response of an already finalized operation.
    * Avoids provider redispatch and blocks recovery when conversation, parent project, or
-   * assistant message is not active.
+   * messages are not active, enforcing hierarchical row-level locks (project -> conversation -> messages).
    */
   async #retrieveAndReturnFinalizedResponse(params: {
     readonly operationId: string;
@@ -985,8 +997,114 @@ export class PostgresWorkspaceConversationOrchestrator {
   }): Promise<WorkspaceConversationOrchestratorResult> {
     const encryptionKey = this.#encryptionKey;
     return await this.#coordinator.withTransaction(async (tx) => {
-      // 1. Verify conversation and parent project (when scope_kind = 'project') are owned and active
-      // BEFORE reading or decrypting any message ciphertext.
+      // Step 0: Check analysis_operations durable resolution mode
+      const opRows = await tx
+        .select({
+          id: analysisOperations.id,
+          resolutionMode: analysisOperations.resolutionMode,
+        })
+        .from(analysisOperations)
+        .where(
+          and(
+            eq(analysisOperations.id, params.operationId),
+            eq(analysisOperations.subjectId, params.subjectId),
+            eq(analysisOperations.feature, WORKSPACE_CONVERSATION_FEATURE)
+          )
+        )
+        .limit(1);
+
+      if (opRows.length === 0) {
+        return {
+          kind: "finalization_failed",
+          operationId: params.operationId,
+          reason: "operation_not_found_or_unauthorized",
+        };
+      }
+
+      const op = opRows[0]!;
+      if (op.resolutionMode === "discarded_inactive") {
+        return {
+          kind: "conversation_inactive",
+          conversationId: params.conversationId,
+        };
+      }
+
+      // Step 1: Preliminary read of conversation linkage to resolve parent project
+      const convLinkRows = await tx
+        .select({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+        })
+        .from(workspaceConversations)
+        .where(
+          and(
+            eq(workspaceConversations.id, params.conversationId),
+            eq(workspaceConversations.subjectId, params.subjectId)
+          )
+        )
+        .limit(1);
+
+      const convLink = convLinkRows[0];
+      if (!convLink) {
+        return {
+          kind: "conversation_not_found",
+          conversationId: params.conversationId,
+        };
+      }
+
+      if (convLink.scopeKind === "general") {
+        if (convLink.projectId !== null) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+      } else if (convLink.scopeKind === "project") {
+        if (!convLink.projectId) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+      } else {
+        return {
+          kind: "conversation_not_found",
+          conversationId: params.conversationId,
+        };
+      }
+
+      let isResourceInactive = false;
+
+      // Hierarchical Top-Down Lock 1: Parent Project (when scope_kind = 'project')
+      if (convLink.scopeKind === "project" && convLink.projectId) {
+        const projRows = await tx
+          .select({
+            id: workspaceProjects.id,
+            lifecycleStatus: workspaceProjects.lifecycleStatus,
+          })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, convLink.projectId),
+              eq(workspaceProjects.subjectId, params.subjectId)
+            )
+          )
+          .for("update");
+
+        const parentProject = projRows[0];
+        if (!parentProject) {
+          return {
+            kind: "conversation_not_found",
+            conversationId: params.conversationId,
+          };
+        }
+        if (parentProject.lifecycleStatus !== "active") {
+          isResourceInactive = true;
+        }
+      }
+
+      // Hierarchical Top-Down Lock 2: Conversation
       const convRows = await tx
         .select({
           id: workspaceConversations.id,
@@ -1001,7 +1119,7 @@ export class PostgresWorkspaceConversationOrchestrator {
             eq(workspaceConversations.subjectId, params.subjectId)
           )
         )
-        .limit(1);
+        .for("update");
 
       const conv = convRows[0];
       if (!conv) {
@@ -1011,48 +1129,11 @@ export class PostgresWorkspaceConversationOrchestrator {
         };
       }
 
-      if (conv.scopeKind === "general") {
-        if (conv.projectId !== null) {
-          return {
-            kind: "conversation_not_found",
-            conversationId: params.conversationId,
-          };
-        }
-      } else if (conv.scopeKind === "project") {
-        if (!conv.projectId) {
-          return {
-            kind: "conversation_not_found",
-            conversationId: params.conversationId,
-          };
-        }
-        const projRows = await tx
-          .select({
-            id: workspaceProjects.id,
-            lifecycleStatus: workspaceProjects.lifecycleStatus,
-          })
-          .from(workspaceProjects)
-          .where(
-            and(
-              eq(workspaceProjects.id, conv.projectId),
-              eq(workspaceProjects.subjectId, params.subjectId)
-            )
-          )
-          .limit(1);
-
-        const parentProject = projRows[0];
-        if (!parentProject) {
-          return {
-            kind: "conversation_not_found",
-            conversationId: params.conversationId,
-          };
-        }
-        if (parentProject.lifecycleStatus !== "active") {
-          return {
-            kind: "conversation_inactive",
-            conversationId: params.conversationId,
-          };
-        }
-      } else {
+      // Revalidate scopeKind and projectId under conversation lock
+      if (
+        conv.scopeKind !== convLink.scopeKind ||
+        conv.projectId !== convLink.projectId
+      ) {
         return {
           kind: "conversation_not_found",
           conversationId: params.conversationId,
@@ -1060,13 +1141,42 @@ export class PostgresWorkspaceConversationOrchestrator {
       }
 
       if (conv.lifecycleStatus !== "active") {
+        isResourceInactive = true;
+      }
+
+      // Hierarchical Top-Down Lock 3: Originating User Message
+      const userMsgRows = await tx
+        .select({
+          id: workspaceMessages.id,
+          conversationId: workspaceMessages.conversationId,
+          turnSequence: workspaceMessages.turnSequence,
+          lifecycleStatus: workspaceMessages.lifecycleStatus,
+        })
+        .from(workspaceMessages)
+        .where(
+          and(
+            eq(workspaceMessages.id, params.userMessageId),
+            eq(workspaceMessages.subjectId, params.subjectId),
+            eq(workspaceMessages.conversationId, params.conversationId),
+            eq(workspaceMessages.messageRole, "user")
+          )
+        )
+        .for("update");
+
+      const userMsg = userMsgRows[0];
+      if (!userMsg) {
         return {
-          kind: "conversation_inactive",
-          conversationId: params.conversationId,
+          kind: "finalization_failed",
+          operationId: params.operationId,
+          reason: "user_message_not_found_for_finalized_operation",
         };
       }
 
-      // 2. Retrieve assistant message and verify its lifecycle_status is active BEFORE decrypting
+      if (userMsg.lifecycleStatus !== "active") {
+        isResourceInactive = true;
+      }
+
+      // Hierarchical Top-Down Lock 4: Assistant Message
       const msgs = await tx
         .select({
           id: workspaceMessages.id,
@@ -1088,7 +1198,7 @@ export class PostgresWorkspaceConversationOrchestrator {
             eq(workspaceMessages.messageRole, "assistant")
           )
         )
-        .limit(1);
+        .for("update");
 
       const assistantMsg = msgs[0];
       if (!assistantMsg) {
@@ -1100,6 +1210,16 @@ export class PostgresWorkspaceConversationOrchestrator {
       }
 
       if (assistantMsg.lifecycleStatus !== "active") {
+        isResourceInactive = true;
+      }
+
+      // Concurrency test hook while holding all row locks
+      if (this.#onReplayLocked) {
+        await this.#onReplayLocked();
+      }
+
+      // Privacy Barrier: verify all mandatory resources are active before decrypting
+      if (isResourceInactive) {
         return {
           kind: "conversation_inactive",
           conversationId: params.conversationId,

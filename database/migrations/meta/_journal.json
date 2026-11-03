@@ -386,6 +386,13 @@
       "when": 1790850000000,
       "tag": "0054_workspace_lifecycle_states",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1790900000000,
+      "tag": "0055_analysis_operations_resolution_mode",
+      "breakpoints": true
     }
   ]
 }

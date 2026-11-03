@@ -274,6 +274,8 @@ export class WorkspaceTx3ExecutionError extends Error {
   }
 }
 
+export type WorkspaceTx3ResolutionMode = "persisted" | "discarded_inactive";
+
 /**
  * Discriminated result of TX3 atomic response finalization.
  */
@@ -286,6 +288,7 @@ export type WorkspaceTx3FinalizeResult =
       readonly messageId: string;
       readonly turnSequence: number;
       readonly status: "completed_success";
+      readonly resolutionMode: "persisted";
       readonly userQuotaStatus: "committed";
       readonly platformCostStatus: "assumed_incurred";
       readonly leaseId: string;
@@ -294,11 +297,25 @@ export type WorkspaceTx3FinalizeResult =
       readonly completedAt: Date;
     }
   | {
+      readonly kind: "discarded_inactive";
+      readonly operationId: string;
+      readonly subjectId: string;
+      readonly conversationId: string;
+      readonly status: "completed_success";
+      readonly resolutionMode: "discarded_inactive";
+      readonly userQuotaStatus: "committed";
+      readonly platformCostStatus: "assumed_incurred";
+      readonly leaseId: string;
+      readonly leaseReleased: true;
+      readonly completedAt: Date;
+    }
+  | {
       readonly kind: "already_finalized";
       readonly operationId: string;
       readonly messageId?: string | undefined;
       readonly turnSequence?: number | undefined;
       readonly status: "completed_success";
+      readonly resolutionMode?: WorkspaceTx3ResolutionMode | null | undefined;
       readonly userQuotaStatus: "committed";
     }
   | {
@@ -333,6 +350,7 @@ export type WorkspaceTx3FinalizeResult =
         | "conversation_mismatch"
         | "operation_not_in_dispatch_started"
         | "operation_completed_without_assistant_message"
+        | "discarded_operation_has_assistant_message"
         | "turn_sequence_inconsistency"
         | "quota_aggregate_mutation_failed"
         | "operation_cas_transition_failed"

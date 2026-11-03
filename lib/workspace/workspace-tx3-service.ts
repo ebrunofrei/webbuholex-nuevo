@@ -30,6 +30,7 @@ import {
 import {
   workspaceConversations,
   workspaceMessages,
+  workspaceProjects,
 } from "@/database/schema/workspace-private";
 import {
   encryptWorkspaceMessagePayload,
@@ -63,6 +64,7 @@ export interface WorkspaceTx3ServiceDependencies {
   readonly encryptionKeyVersion: string;
   readonly tokenSecret: string;
   readonly now?: (() => Date) | undefined;
+  readonly onConversationLocked?: (() => Promise<void>) | undefined;
 }
 
 /**
@@ -76,6 +78,7 @@ export class PostgresWorkspaceTx3Service {
   readonly #encryptionKeyVersion: string;
   readonly #tokenSecret: string;
   readonly #now: () => Date;
+  readonly #onConversationLocked?: (() => Promise<void>) | undefined;
 
   constructor(deps: WorkspaceTx3ServiceDependencies) {
     if (!deps.coordinator) {
@@ -113,6 +116,7 @@ export class PostgresWorkspaceTx3Service {
     this.#encryptionKeyVersion = deps.encryptionKeyVersion;
     this.#tokenSecret = deps.tokenSecret;
     this.#now = deps.now ?? (() => new Date());
+    this.#onConversationLocked = deps.onConversationLocked;
   }
 
   /**
@@ -177,11 +181,13 @@ export class PostgresWorkspaceTx3Service {
             status: analysisOperations.status,
             platformCostStatus: analysisOperations.platformCostStatus,
             userQuotaStatus: analysisOperations.userQuotaStatus,
+            resolutionMode: analysisOperations.resolutionMode,
             units: analysisOperations.units,
             quotaPeriodStart: analysisOperations.quotaPeriodStart,
             quotaPeriodEnd: analysisOperations.quotaPeriodEnd,
             dispatchStartedAt: analysisOperations.dispatchStartedAt,
             dispatchConsumedAt: analysisOperations.dispatchConsumedAt,
+            completedAt: analysisOperations.completedAt,
           })
           .from(analysisOperations)
           .where(eq(analysisOperations.id, input.operationId))
@@ -203,7 +209,7 @@ export class PostgresWorkspaceTx3Service {
           return { kind: "feature_mismatch", operationId: input.operationId };
         }
 
-        // Precondition 10 & IX: Idempotency Check
+        // Precondition 10 & IX: Durable Idempotency Check (DURABLE-RESOLUTION-IMPLEMENT-01)
         if (op.status === "completed_success") {
           const existingMsgs = await tx
             .select({
@@ -221,17 +227,79 @@ export class PostgresWorkspaceTx3Service {
             )
             .limit(1);
 
-          if (existingMsgs.length > 0) {
+          const hasAssistantMsg = existingMsgs.length > 0;
+          const assistantMsg = hasAssistantMsg ? existingMsgs[0]! : null;
+
+          // MATRIZ OBLIGATORIA (Sección VI):
+          // 1. persisted + assistant válido -> already_finalized
+          if (op.resolutionMode === "persisted") {
+            if (assistantMsg) {
+              return {
+                kind: "already_finalized",
+                operationId: input.operationId,
+                messageId: assistantMsg.id,
+                turnSequence: assistantMsg.turnSequence,
+                status: "completed_success",
+                resolutionMode: "persisted",
+                userQuotaStatus: "committed",
+              };
+            }
+            // 2. persisted + assistant ausente -> consistency_failure
             return {
-              kind: "already_finalized",
+              kind: "consistency_failure",
               operationId: input.operationId,
-              messageId: existingMsgs[0]!.id,
-              turnSequence: existingMsgs[0]!.turnSequence,
-              status: "completed_success",
-              userQuotaStatus: "committed",
+              reason: "operation_completed_without_assistant_message",
             };
           }
 
+          // 3. discarded_inactive + assistant ausente -> discarded_inactive
+          if (op.resolutionMode === "discarded_inactive") {
+            if (!hasAssistantMsg) {
+              return {
+                kind: "discarded_inactive",
+                operationId: input.operationId,
+                subjectId: input.subjectId,
+                conversationId: input.conversationId,
+                status: "completed_success",
+                resolutionMode: "discarded_inactive",
+                userQuotaStatus: "committed",
+                platformCostStatus: "assumed_incurred",
+                leaseId: input.leaseId,
+                leaseReleased: true,
+                completedAt: op.completedAt ?? new Date(),
+              };
+            }
+            // 4. discarded_inactive + assistant presente -> consistency_failure
+            return {
+              kind: "consistency_failure",
+              operationId: input.operationId,
+              reason: "discarded_operation_has_assistant_message",
+            };
+          }
+
+          // 5 & 6. Legacy NULL (operación completada previa a migración 0055):
+          if (op.resolutionMode === null) {
+            // 5. legacy NULL + assistant válido -> already_finalized compatible
+            if (assistantMsg) {
+              return {
+                kind: "already_finalized",
+                operationId: input.operationId,
+                messageId: assistantMsg.id,
+                turnSequence: assistantMsg.turnSequence,
+                status: "completed_success",
+                resolutionMode: null,
+                userQuotaStatus: "committed",
+              };
+            }
+            // 6. legacy NULL + assistant ausente -> consistency_failure (fail closed)
+            return {
+              kind: "consistency_failure",
+              operationId: input.operationId,
+              reason: "operation_completed_without_assistant_message",
+            };
+          }
+
+          // Cualquier otro estado anómalo no contemplado -> fail closed
           return {
             kind: "consistency_failure",
             operationId: input.operationId,
@@ -257,12 +325,12 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        // Precondition 6: User message linked to operation
-        const userMsgs = await tx
+        // Step 2: Unlocked linkage resolution
+        const msgLinkRows = await tx
           .select({
             id: workspaceMessages.id,
-            turnSequence: workspaceMessages.turnSequence,
             conversationId: workspaceMessages.conversationId,
+            turnSequence: workspaceMessages.turnSequence,
           })
           .from(workspaceMessages)
           .where(
@@ -274,7 +342,7 @@ export class PostgresWorkspaceTx3Service {
           )
           .limit(1);
 
-        if (userMsgs.length === 0) {
+        if (msgLinkRows.length === 0) {
           return {
             kind: "consistency_failure",
             operationId: input.operationId,
@@ -282,8 +350,8 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        const userMsg = userMsgs[0]!;
-        if (userMsg.conversationId !== input.conversationId) {
+        const msgLink = msgLinkRows[0]!;
+        if (msgLink.conversationId !== input.conversationId) {
           return {
             kind: "consistency_failure",
             operationId: input.operationId,
@@ -291,10 +359,84 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        // Precondition 7 & VI: Conversation ownership & row lock FOR UPDATE
+        const convLinkRows = await tx
+          .select({
+            id: workspaceConversations.id,
+            scopeKind: workspaceConversations.scopeKind,
+            projectId: workspaceConversations.projectId,
+          })
+          .from(workspaceConversations)
+          .where(
+            and(
+              eq(workspaceConversations.id, input.conversationId),
+              eq(workspaceConversations.subjectId, input.subjectId)
+            )
+          )
+          .limit(1);
+
+        if (convLinkRows.length === 0) {
+          return {
+            kind: "consistency_failure",
+            operationId: input.operationId,
+            reason: "conversation_not_found_or_unauthorized",
+          };
+        }
+
+        const convLink = convLinkRows[0]!;
+        if (convLink.scopeKind === "general" && convLink.projectId !== null) {
+          return {
+            kind: "consistency_failure",
+            operationId: input.operationId,
+            reason: "conversation_not_found_or_unauthorized",
+          };
+        }
+        if (convLink.scopeKind === "project" && !convLink.projectId) {
+          return {
+            kind: "consistency_failure",
+            operationId: input.operationId,
+            reason: "conversation_not_found_or_unauthorized",
+          };
+        }
+
+        // Step 3: Top-Down Row Lock Acquisition in workspace_private (Hierarchy: Project -> Conversation -> Message)
+        let isResourceInactive = false;
+
+        // Top-Down Lock 1: Project (if project-scoped)
+        if (convLink.scopeKind === "project") {
+          const projRows = await tx
+            .select({
+              id: workspaceProjects.id,
+              lifecycleStatus: workspaceProjects.lifecycleStatus,
+            })
+            .from(workspaceProjects)
+            .where(
+              and(
+                eq(workspaceProjects.id, convLink.projectId!),
+                eq(workspaceProjects.subjectId, input.subjectId)
+              )
+            )
+            .for("update");
+
+          if (projRows.length === 0) {
+            return {
+              kind: "consistency_failure",
+              operationId: input.operationId,
+              reason: "conversation_not_found_or_unauthorized",
+            };
+          }
+
+          const proj = projRows[0]!;
+          if (proj.lifecycleStatus !== "active") {
+            isResourceInactive = true;
+          }
+        }
+
+        // Top-Down Lock 2: Conversation
         const convRows = await tx
           .select({
             id: workspaceConversations.id,
+            scopeKind: workspaceConversations.scopeKind,
+            projectId: workspaceConversations.projectId,
             lastTurnSequence: workspaceConversations.lastTurnSequence,
             lifecycleStatus: workspaceConversations.lifecycleStatus,
           })
@@ -307,6 +449,10 @@ export class PostgresWorkspaceTx3Service {
           )
           .for("update");
 
+        if (this.#onConversationLocked) {
+          await this.#onConversationLocked();
+        }
+
         if (convRows.length === 0) {
           return {
             kind: "consistency_failure",
@@ -316,15 +462,63 @@ export class PostgresWorkspaceTx3Service {
         }
 
         const conv = convRows[0]!;
-        if (conv.lifecycleStatus !== "active") {
+        // Revalidate linkage under lock:
+        if (
+          conv.scopeKind !== convLink.scopeKind ||
+          conv.projectId !== convLink.projectId
+        ) {
           return {
             kind: "consistency_failure",
             operationId: input.operationId,
-            reason: "conversation_not_found_or_inactive",
+            reason: "conversation_scope_drifted",
           };
         }
 
-        // Precondition 9 & XII: Concurrency lease verification and row lock FOR UPDATE
+        if (conv.lifecycleStatus !== "active") {
+          isResourceInactive = true;
+        }
+
+        // Top-Down Lock 3: User message
+        const userMsgRows = await tx
+          .select({
+            id: workspaceMessages.id,
+            conversationId: workspaceMessages.conversationId,
+            turnSequence: workspaceMessages.turnSequence,
+            lifecycleStatus: workspaceMessages.lifecycleStatus,
+          })
+          .from(workspaceMessages)
+          .where(
+            and(
+              eq(workspaceMessages.id, msgLink.id),
+              eq(workspaceMessages.operationId, input.operationId),
+              eq(workspaceMessages.subjectId, input.subjectId),
+              eq(workspaceMessages.messageRole, "user")
+            )
+          )
+          .for("update");
+
+        if (userMsgRows.length === 0) {
+          return {
+            kind: "consistency_failure",
+            operationId: input.operationId,
+            reason: "user_message_unlinked",
+          };
+        }
+
+        const userMsg = userMsgRows[0]!;
+        if (userMsg.conversationId !== input.conversationId) {
+          return {
+            kind: "consistency_failure",
+            operationId: input.operationId,
+            reason: "conversation_mismatch",
+          };
+        }
+
+        if (userMsg.lifecycleStatus !== "active") {
+          isResourceInactive = true;
+        }
+
+        // Step 4: Lock and verify concurrency lease FOR UPDATE
         const leaseRows = await tx
           .select({
             leaseId: concurrencyLeases.leaseId,
@@ -362,7 +556,95 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        // Step VI: Conversational Turn Sequence ordering
+        // Step 5: Decision Barrier (ACTIVE vs INACTIVE Drain/Discard)
+        if (isResourceInactive) {
+          // =========================================================================
+          // DRAIN / DISCARD BRANCH
+          // =========================================================================
+          // 1. CAS transition of analysis_operations to completed_success
+          const opUpdateRes = await tx
+            .update(analysisOperations)
+            .set({
+              status: "completed_success",
+              resolutionMode: "discarded_inactive",
+              userQuotaStatus: "committed",
+              platformCostStatus: "assumed_incurred",
+              completedAt: authorityNow,
+              updatedAt: authorityNow,
+            })
+            .where(
+              and(
+                eq(analysisOperations.id, input.operationId),
+                eq(analysisOperations.subjectId, input.subjectId),
+                eq(analysisOperations.feature, WORKSPACE_CONVERSATION_FEATURE),
+                eq(analysisOperations.status, "provider_dispatch_started"),
+                eq(analysisOperations.userQuotaStatus, "reserved"),
+                eq(analysisOperations.platformCostStatus, "indeterminate"),
+                sql`${analysisOperations.dispatchConsumedAt} IS NOT NULL`
+              )
+            )
+            .returning({ id: analysisOperations.id });
+
+          if (opUpdateRes.length !== 1) {
+            throw new WorkspaceTx3ExecutionError("operation_cas_transition_failed");
+          }
+
+          // 2. Reconcile quota aggregate (reserved -> committed)
+          const quotaUpdateRes = await tx
+            .update(subjectQuotaUsage)
+            .set({
+              reservedUnits: sql`${subjectQuotaUsage.reservedUnits} - ${op.units}`,
+              committedUnits: sql`${subjectQuotaUsage.committedUnits} + ${op.units}`,
+              updatedAt: authorityNow,
+            })
+            .where(
+              and(
+                eq(subjectQuotaUsage.subjectId, input.subjectId),
+                eq(subjectQuotaUsage.periodStart, op.quotaPeriodStart),
+                eq(subjectQuotaUsage.periodEnd, op.quotaPeriodEnd),
+                gte(subjectQuotaUsage.reservedUnits, op.units)
+              )
+            )
+            .returning({ subjectId: subjectQuotaUsage.subjectId });
+
+          if (quotaUpdateRes.length !== 1) {
+            throw new WorkspaceTx3ExecutionError("quota_aggregate_mutation_failed");
+          }
+
+          // 3. Controlled concurrency lease release
+          const leaseDeleteRes = await tx
+            .delete(concurrencyLeases)
+            .where(
+              and(
+                eq(concurrencyLeases.leaseId, input.leaseId),
+                eq(concurrencyLeases.operationId, input.operationId),
+                eq(concurrencyLeases.subjectId, input.subjectId)
+              )
+            )
+            .returning({ leaseId: concurrencyLeases.leaseId });
+
+          if (leaseDeleteRes.length !== 1) {
+            throw new WorkspaceTx3ExecutionError("lease_release_failed");
+          }
+
+          return {
+            kind: "discarded_inactive",
+            operationId: input.operationId,
+            subjectId: input.subjectId,
+            conversationId: input.conversationId,
+            status: "completed_success",
+            resolutionMode: "discarded_inactive",
+            userQuotaStatus: "committed",
+            platformCostStatus: "assumed_incurred",
+            leaseId: input.leaseId,
+            leaseReleased: true,
+            completedAt: authorityNow,
+          };
+        }
+
+        // =========================================================================
+        // ACTIVE PERSISTENCE BRANCH
+        // =========================================================================
         const assistantTurnSequence = conv.lastTurnSequence + 1;
         if (assistantTurnSequence <= userMsg.turnSequence) {
           return {
@@ -372,7 +654,6 @@ export class PostgresWorkspaceTx3Service {
           };
         }
 
-        // Step V: Contextual AES-256-GCM Envelope Encryption (Versioned Structured Response)
         const serializedPayload = serializeWorkspaceAssistantEnvelope(normalized);
         const envelope = encryptWorkspaceMessagePayload({
           plaintext: serializedPayload,
@@ -386,9 +667,6 @@ export class PostgresWorkspaceTx3Service {
           },
         });
 
-        // VII. ATOMIC MUTATIONS WITHIN SINGLE TRANSACTION
-
-        // VII.A: Insert encrypted assistant message
         const assistantMessageId = randomUUID();
         await tx.insert(workspaceMessages).values({
           id: assistantMessageId,
@@ -407,7 +685,6 @@ export class PostgresWorkspaceTx3Service {
           updatedAt: authorityNow,
         });
 
-        // VII.B: Update conversation turn sequence
         await tx
           .update(workspaceConversations)
           .set({
@@ -421,11 +698,11 @@ export class PostgresWorkspaceTx3Service {
             )
           );
 
-        // VII.C: CAS transition of analysis_operations to completed_success
         const opUpdateRes = await tx
           .update(analysisOperations)
           .set({
             status: "completed_success",
+            resolutionMode: "persisted",
             userQuotaStatus: "committed",
             platformCostStatus: "assumed_incurred",
             completedAt: authorityNow,
@@ -448,7 +725,6 @@ export class PostgresWorkspaceTx3Service {
           throw new WorkspaceTx3ExecutionError("operation_cas_transition_failed");
         }
 
-        // VII.D & VII.E: Capture technical quota units (reserved -> committed)
         const quotaUpdateRes = await tx
           .update(subjectQuotaUsage)
           .set({
@@ -470,7 +746,6 @@ export class PostgresWorkspaceTx3Service {
           throw new WorkspaceTx3ExecutionError("quota_aggregate_mutation_failed");
         }
 
-        // VII.F & XII: Controlled concurrency lease release
         const leaseDeleteRes = await tx
           .delete(concurrencyLeases)
           .where(
@@ -494,6 +769,7 @@ export class PostgresWorkspaceTx3Service {
           messageId: assistantMessageId,
           turnSequence: assistantTurnSequence,
           status: "completed_success",
+          resolutionMode: "persisted",
           userQuotaStatus: "committed",
           platformCostStatus: "assumed_incurred",
           leaseId: input.leaseId,

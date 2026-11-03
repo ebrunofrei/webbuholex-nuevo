@@ -49,7 +49,10 @@ import { PostgresWorkspaceTx2Service } from "@/lib/workspace/workspace-tx2-servi
 import {
   type WorkspaceConversationDispatchRequest,
 } from "@/lib/workspace/workspace-tx2-types";
-import { PostgresWorkspaceTx3Service } from "@/lib/workspace/workspace-tx3-service";
+import {
+  PostgresWorkspaceTx3Service,
+  executeTx3FromTx2Result,
+} from "@/lib/workspace/workspace-tx3-service";
 import { PostgresHermesProviderBoundaryCoordinator } from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
 import { PostgresHermesQuotaCoordinator } from "@/lib/hermes/control/hermes-quota-coordinator";
 import type { HermesProviderBoundaryLimits } from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
@@ -85,6 +88,7 @@ const WORKSPACE_CONVERSATION_MIGRATION_CHAIN_FILES = [
   "0051_analysis_operations_dispatch_consumption.sql",
   "0052_workspace_coordinator_lease_finalization.sql",
   "0054_workspace_lifecycle_states.sql",
+  "0055_analysis_operations_resolution_mode.sql",
 ] as const;
 
 const WORKSPACE_TEST_ROLES = [
@@ -615,6 +619,10 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
       status: string;
       userQuotaStatus: string;
       requestFingerprint: string;
+      resolutionMode?:
+        | "persisted"
+        | "discarded_inactive"
+        | null;
     }
 
     interface MockMessage {
@@ -755,6 +763,7 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
           status: "completed_success",
           userQuotaStatus: "committed",
           requestFingerprint: originalFp,
+          resolutionMode: "persisted",
         },
       ] as MockOperation[],
       messages: [
@@ -833,6 +842,17 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
         normalized.startsWith("select") &&
         normalized.includes('from "hermes_control"."analysis_operations"')
       ) {
+        if (normalized.includes('"resolution_mode"')) {
+          const opIdParam = String(params[0] ?? "");
+          const subjectParam = String(params[1] ?? "");
+          const matched = state.operations.filter(
+            (op) => op.id === opIdParam && op.subjectId === subjectParam
+          );
+          return {
+            objects: matched,
+            values: matched.map((op) => [op.id, op.resolutionMode ?? null]),
+          };
+        }
         const subjectParam = String(params[0] ?? "");
         const idemKeyParam = String(params[1] ?? "");
         const matched = state.operations.filter(
@@ -928,6 +948,37 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
               m.nonce,
               m.ciphertext,
               m.authTag,
+            ]),
+          };
+        }
+
+        // Case B.1: user message lock query in #retrieveAndReturnFinalizedResponse (params: id, subjectId, convId, role = 'user')
+        if (
+          normalized.includes('"turn_sequence"') &&
+          normalized.includes('"conversation_id"') &&
+          !normalized.includes('order by') &&
+          !normalized.includes('"created_at"') &&
+          params.length === 4 &&
+          params[3] === "user"
+        ) {
+          const msgIdP = String(params[0] ?? "");
+          const subIdP = String(params[1] ?? "");
+          const convIdP = String(params[2] ?? "");
+          const roleP = String(params[3] ?? "");
+          const matched = state.messages.filter(
+            (m) =>
+              m.id === msgIdP &&
+              m.subjectId === subIdP &&
+              m.conversationId === convIdP &&
+              m.messageRole === roleP
+          );
+          return {
+            objects: matched,
+            values: matched.map((m) => [
+              m.id,
+              m.conversationId,
+              m.turnSequence,
+              m.lifecycleStatus,
             ]),
           };
         }
@@ -1277,7 +1328,42 @@ describe("EVII-01B.3E: Workspace Conversation Orchestrator Unit & Mock Suite", (
       conversationId: convActiveProj,
     });
 
-    // 9. Sujeto A intentando acceder a conversación/proyecto de Sujeto B -> conversation_not_found
+    // 9. Operación legacy con resolutionMode = null permite replay si recursos y mensaje assistant están activos
+    if (activeProjRef) {
+      activeProjRef.lifecycleStatus = "active";
+    }
+    const opCompletedRef = state.operations.find((op) => op.id === opCompletedId);
+    if (opCompletedRef) {
+      opCompletedRef.resolutionMode = null;
+    }
+    const replayLegacyNull = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayLegacyNull.kind).toBe("completed_success");
+
+    // 10. Operación con resolutionMode = "discarded_inactive" retorna conversation_inactive
+    if (opCompletedRef) {
+      opCompletedRef.resolutionMode = "discarded_inactive";
+    }
+    const replayDiscardedInactive = await orchestrator.processConversationMessage(
+      SUBJECT_A,
+      {
+        conversationId: convActiveProj,
+        messageText: originalText,
+        idempotencyKey: "idem_completed_turn_01",
+      }
+    );
+    expect(replayDiscardedInactive).toEqual({
+      kind: "conversation_inactive",
+      conversationId: convActiveProj,
+    });
+
+    // 11. Sujeto A intentando acceder a conversación/proyecto de Sujeto B -> conversation_not_found
     await expect(
       orchestrator.loadAuthorizedContext(SUBJECT_A, convSubB, 1)
     ).rejects.toThrow(/conversation_not_found/);
@@ -2605,8 +2691,333 @@ describe("EVII-01B.3E: Real PostgreSQL 17 Physical Proofs (VERIFIED_ON_REAL_POST
             `;
             expect(opSnapshotAfterInactive).toEqual(opSnapshotBeforeInactive);
           }
+
+          // =========================================================================
+          // PRUEBA BB (EVII-04-PRIVACY-03-PHASE-A2.2-B2: FIX-REPLAY-LIFECYCLE-LOCKS-01)
+          // Physical Verification of Hierarchical Row Locks & Lifecycle Privacy Barrier in Replay
+          // =========================================================================
+
+          // PRUEBA A: ARCHIVE adquiere bloqueo primero y confirma antes de la lectura autorizada del replay
+          const convLockA = "66666666-6666-4666-8666-666666666621";
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockA}, ${subjectA}, 'general', NULL, 0, 'active'
+            )
+          `;
+          const resLockAInitial = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockA,
+            messageText: "Pregunta inicial Prueba A",
+            idempotencyKey: "flow_lock_a_idem",
+          });
+          expect(resLockAInitial.kind).toBe("completed_success");
+
+          // ARCHIVE confirma en DB antes del replay
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'archived', archived_at = ${now.toISOString()}
+            WHERE id = ${convLockA}::uuid
+          `;
+
+          // Replay sobre conversación archivada -> conversation_inactive sin descifrado ni entrega
+          const resLockAReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockA,
+            messageText: "Pregunta inicial Prueba A",
+            idempotencyKey: "flow_lock_a_idem",
+          });
+          expect(resLockAReplay.kind).toBe("conversation_inactive");
+          expect("response" in resLockAReplay).toBe(false);
+
+          // PRUEBA B: REPLAY adquiere bloqueos primero. ARCHIVE concurrente debe esperar hasta que termine la transacción de recuperación
+          const convLockB = "66666666-6666-4666-8666-666666666622";
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockB}, ${subjectA}, 'general', NULL, 0, 'active'
+            )
+          `;
+          const resLockBInitial = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockB,
+            messageText: "Pregunta inicial Prueba B",
+            idempotencyKey: "flow_lock_b_idem",
+          });
+          expect(resLockBInitial.kind).toBe("completed_success");
+
+          const client2Sql = postgres(process.env.JURISPRUDENCE_MIGRATION_TEST_ADMIN_URL!);
+          const client2PidRes = await client2Sql`SELECT pg_backend_pid() AS pid`;
+          const client2Pid = Number(client2PidRes[0]?.pid);
+
+          let onLockedSignalB!: () => void;
+          const onLockedPromiseB = new Promise<void>((r) => { onLockedSignalB = r; });
+          let resumeSignalB!: () => void;
+          const resumePromiseB = new Promise<void>((r) => { resumeSignalB = r; });
+
+          const blockingOrchestratorB = new PostgresWorkspaceConversationOrchestrator({
+            tx1Service,
+            tx2Service,
+            tx3Service,
+            coordinator: crossSchemaCoordinator,
+            encryptionKey: testKey,
+            encryptionKeyVersion: testKeyVersion,
+            now: () => now,
+            onReplayLocked: async () => {
+              onLockedSignalB();
+              await resumePromiseB;
+            },
+          });
+
+          // Iniciar Replay que adquiere bloqueos de fila FOR UPDATE y se pausa
+          const replayExecutionPromiseB = blockingOrchestratorB.processConversationMessage(subjectA, {
+            conversationId: convLockB,
+            messageText: "Pregunta inicial Prueba B",
+            idempotencyKey: "flow_lock_b_idem",
+          });
+
+          // Esperar a que el Replay adquiera los bloqueos de fila FOR UPDATE
+          await onLockedPromiseB;
+
+          // Conexión 2 intenta actualizar la fila bloqueada
+          const archivePromiseB = (async () => {
+            await client2Sql`
+              UPDATE workspace_private.conversations
+              SET lifecycle_status = 'archived', archived_at = ${now.toISOString()}
+              WHERE id = ${convLockB}::uuid
+            `;
+          })();
+
+          // Demostrar físicamente en PostgreSQL que el ARCHIVE concurrente queda bloqueado por el REPLAY
+          try {
+            let blockersDetectedB = false;
+            for (let attempt = 0; attempt < 50; attempt++) {
+              const blockingStat = await adminSql`
+                SELECT pg_blocking_pids(${client2Pid}) AS blockers
+              `;
+              const blockers = blockingStat[0]?.["blockers"];
+              if (Array.isArray(blockers) && blockers.length > 0) {
+                blockersDetectedB = true;
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            expect(blockersDetectedB).toBe(true);
+          } finally {
+            // Reanudar Replay para que complete y confirme
+            resumeSignalB();
+          }
+
+          const resLockBReplay = await replayExecutionPromiseB;
+          expect(resLockBReplay.kind).toBe("completed_success");
+          if (resLockBReplay.kind === "completed_success") {
+            expect(resLockBReplay.isReplay).toBe(true);
+          }
+
+          // ARCHIVE se confirma una vez que el Replay liberó los bloqueos
+          await archivePromiseB;
+          await client2Sql.end();
+
+          const convLockBAfter = await adminSql`
+            SELECT lifecycle_status FROM workspace_private.conversations WHERE id = ${convLockB}::uuid
+          `;
+          expect(convLockBAfter[0]?.lifecycle_status).toBe("archived");
+
+          // PRUEBA C: Proyecto padre archived mientras la conversación está active
+          const projLockC = "66666666-6666-4666-8666-666666666623";
+          const convLockC = "66666666-6666-4666-8666-666666666624";
+          await adminSql`
+            INSERT INTO workspace_private.projects (id, subject_id, lifecycle_status)
+            VALUES (${projLockC}, ${subjectA}, 'active')
+          `;
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockC}, ${subjectA}, 'project', ${projLockC}, 0, 'active'
+            )
+          `;
+          const resLockCInitial = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockC,
+            messageText: "Pregunta inicial Prueba C",
+            idempotencyKey: "flow_lock_c_idem",
+          });
+          expect(resLockCInitial.kind).toBe("completed_success");
+
+          // Archivar únicamente el proyecto padre; conversación sigue active
+          await adminSql`
+            UPDATE workspace_private.projects
+            SET lifecycle_status = 'archived'
+            WHERE id = ${projLockC}::uuid
+          `;
+          const resLockCReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockC,
+            messageText: "Pregunta inicial Prueba C",
+            idempotencyKey: "flow_lock_c_idem",
+          });
+          expect(resLockCReplay.kind).toBe("conversation_inactive");
+          expect("response" in resLockCReplay).toBe(false);
+
+          // PRUEBA D: Mensaje assistant archived
+          const convLockD = "66666666-6666-4666-8666-666666666625";
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockD}, ${subjectA}, 'general', NULL, 0, 'active'
+            )
+          `;
+          const resLockDInitial = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockD,
+            messageText: "Pregunta inicial Prueba D",
+            idempotencyKey: "flow_lock_d_idem",
+          });
+          expect(resLockDInitial.kind).toBe("completed_success");
+          if (resLockDInitial.kind === "completed_success") {
+            // Archivar el mensaje assistant
+            await adminSql`
+              UPDATE workspace_private.messages
+              SET lifecycle_status = 'archived'
+              WHERE id = ${resLockDInitial.assistantMessageId}::uuid
+            `;
+          }
+          const resLockDReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockD,
+            messageText: "Pregunta inicial Prueba D",
+            idempotencyKey: "flow_lock_d_idem",
+          });
+          expect(resLockDReplay.kind).toBe("conversation_inactive");
+          expect("response" in resLockDReplay).toBe(false);
+
+          // PRUEBA E: Mensaje USER originario inactivo
+          const convLockE = "66666666-6666-4666-8666-666666666626";
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockE}, ${subjectA}, 'general', NULL, 0, 'active'
+            )
+          `;
+          const resLockEInitial = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockE,
+            messageText: "Pregunta inicial Prueba E",
+            idempotencyKey: "flow_lock_e_idem",
+          });
+          expect(resLockEInitial.kind).toBe("completed_success");
+          if (resLockEInitial.kind === "completed_success") {
+            // Archivar el mensaje USER
+            await adminSql`
+              UPDATE workspace_private.messages
+              SET lifecycle_status = 'archived'
+              WHERE id = ${resLockEInitial.userMessageId}::uuid
+            `;
+          }
+          const resLockEReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockE,
+            messageText: "Pregunta inicial Prueba E",
+            idempotencyKey: "flow_lock_e_idem",
+          });
+          expect(resLockEReplay.kind).toBe("conversation_inactive");
+          expect("response" in resLockEReplay).toBe(false);
+
+          // PRUEBA F: Mensaje assistant persistido, resolution_mode = persisted, conversación restaurada a active
+          // Restaurar convLockA a 'active'
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'active', archived_at = NULL
+            WHERE id = ${convLockA}::uuid
+          `;
+          const opLockADb = await adminSql`
+            SELECT resolution_mode FROM hermes_control.analysis_operations
+            WHERE idempotency_key = 'flow_lock_a_idem'
+          `;
+          expect(opLockADb[0]?.resolution_mode).toBe("persisted");
+
+          const resLockFReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockA,
+            messageText: "Pregunta inicial Prueba A",
+            idempotencyKey: "flow_lock_a_idem",
+          });
+          expect(resLockFReplay.kind).toBe("completed_success");
+          if (resLockFReplay.kind === "completed_success") {
+            expect(resLockFReplay.isReplay).toBe(true);
+            expect(resLockFReplay.response.assistantText).toBeDefined();
+          }
+
+          // PRUEBA G: resolution_mode = discarded_inactive tras RESTORE
+          const convLockG = "66666666-6666-4666-8666-666666666627";
+          await adminSql`
+            INSERT INTO workspace_private.conversations (
+              id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status
+            ) VALUES (
+              ${convLockG}, ${subjectA}, 'general', NULL, 0, 'active'
+            )
+          `;
+          const tx1G = await tx1Service.executeTx1(subjectA, {
+            conversationId: convLockG,
+            messageText: "Pregunta inicial Prueba G para Drain Discard",
+            idempotencyKey: "flow_lock_g_idem",
+          });
+          expect(tx1G.kind).toBe("persisted");
+
+          const tx2G = await tx2Service.executeTx2({
+            subjectId: subjectA,
+            operationId: tx1G.operationId,
+          });
+          expect(tx2G.kind).toBe("dispatch_completed");
+          if (tx2G.kind !== "dispatch_completed") throw new Error("Expected dispatch_completed");
+
+          // Archivar conversación ANTES de TX3 para provocar Drain/Discard
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'archived', archived_at = ${now.toISOString()}
+            WHERE id = ${convLockG}::uuid
+          `;
+          const tx3G = await executeTx3FromTx2Result(tx3Service, tx2G, {
+            subjectId: subjectA,
+            conversationId: convLockG,
+          });
+          expect(tx3G.kind).toBe("discarded_inactive");
+
+          const opGDb = await adminSql`
+            SELECT resolution_mode, status FROM hermes_control.analysis_operations
+            WHERE id = ${tx1G.operationId}::uuid
+          `;
+          expect(opGDb[0]?.resolution_mode).toBe("discarded_inactive");
+
+          // Restaurar conversación convLockG a active
+          await adminSql`
+            UPDATE workspace_private.conversations
+            SET lifecycle_status = 'active', archived_at = NULL
+            WHERE id = ${convLockG}::uuid
+          `;
+
+          // Replay tras RESTORE de conversación: DEBE retornar conversation_inactive, sin assistant generado
+          const resLockGReplay = await orchestrator.processConversationMessage(subjectA, {
+            conversationId: convLockG,
+            messageText: "Pregunta inicial Prueba G para Drain Discard",
+            idempotencyKey: "flow_lock_g_idem",
+          });
+          expect(resLockGReplay.kind).toBe("conversation_inactive");
+          expect("response" in resLockGReplay).toBe(false);
+
+          // Verificar que ningún mensaje assistant fue persistido
+          const msgsGDb = await adminSql`
+            SELECT count(*) AS count FROM workspace_private.messages
+            WHERE conversation_id = ${convLockG}::uuid AND message_role = 'assistant'
+          `;
+          expect(Number(msgsGDb[0]?.count)).toBe(0);
+
+          // PRUEBA H: Subject B intenta recuperar operación de Subject A
+          const resLockHCrossSubject = await orchestrator.processConversationMessage(subjectB, {
+            conversationId: convLockA,
+            messageText: "Pregunta inicial Prueba A",
+            idempotencyKey: "flow_lock_a_idem",
+          });
+          expect(resLockHCrossSubject.kind).toBe("conversation_not_found");
+          expect("response" in resLockHCrossSubject).toBe(false);
         }
       );
-    }
+    },
+    60_000
   );
 });

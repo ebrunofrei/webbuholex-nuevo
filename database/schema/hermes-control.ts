@@ -149,6 +149,10 @@ export const analysisOperations = hermesControlSchema.table(
     dispatchStartedAt: timestamp("dispatch_started_at", { withTimezone: true }),
     dispatchConsumedAt: timestamp("dispatch_consumed_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    resolutionMode: varchar("resolution_mode", {
+      length: 32,
+      enum: ["persisted", "discarded_inactive"],
+    }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -187,6 +191,14 @@ export const analysisOperations = hermesControlSchema.table(
     check(
       "analysis_operations_quota_period_check",
       sql`${table.quotaPeriodEnd} > ${table.quotaPeriodStart}`
+    ),
+    check(
+      "analysis_operations_resolution_mode_check",
+      sql`${table.resolutionMode} IS NULL OR ${table.resolutionMode} IN ('persisted', 'discarded_inactive')`
+    ),
+    check(
+      "analysis_operations_resolution_mode_invariants_check",
+      sql`${table.resolutionMode} IS NULL OR (${table.status} = 'completed_success' AND ${table.feature} = 'workspace_conversation' AND ${table.dispatchConsumedAt} IS NOT NULL)`
     ),
   ]
 );
