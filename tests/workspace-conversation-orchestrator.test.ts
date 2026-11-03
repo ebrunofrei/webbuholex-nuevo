@@ -58,6 +58,7 @@ import { PostgresHermesQuotaCoordinator } from "@/lib/hermes/control/hermes-quot
 import type { HermesProviderBoundaryLimits } from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
 import { PostgresWorkspaceConversationOrchestrator } from "@/lib/workspace/workspace-conversation-orchestrator";
 import {
+  type WorkspaceConversationOrchestratorResult,
   type WorkspaceConversationProviderPayload,
   isWorkspaceConversationProviderPayload,
   isWorkspaceAssistantResponseContent,
@@ -135,7 +136,26 @@ function requireStringField(row: unknown, key: string): string {
   );
 }
 
+const ALLOWED_TEST_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+const RUNTIME_COLLISION_KEYS = [
+  "DATABASE_URL",
+  "DATABASE_MIGRATION_URL",
+  "DATABASE_API_URL",
+  "DATABASE_WORKER_URL",
+  "DATABASE_ADMIN_URL",
+  "DATABASE_ADMIN_READ_URL",
+  "DATABASE_ADMIN_DETAIL_READ_URL",
+  "DATABASE_AUTHORIZATION_URL",
+] as const;
+
 function validateTestDatabaseUrl(env: NodeJS.ProcessEnv): URL {
+  if (env.WORKSPACE_MIGRATION_TEST_DISPOSABLE_CLUSTER !== "true") {
+    throw new JurisprudenceMigrationTestHarnessError(
+      "WORKSPACE_MIGRATION_TEST_DISPOSABLE_CLUSTER=true is required for physical PostgreSQL tests"
+    );
+  }
+
   const rawUrl = env.JURISPRUDENCE_MIGRATION_TEST_DATABASE_URL;
   if (!rawUrl) {
     throw new JurisprudenceMigrationTestHarnessError(
@@ -156,6 +176,58 @@ function validateTestDatabaseUrl(env: NodeJS.ProcessEnv): URL {
       `Invalid protocol: ${protocol}`
     );
   }
+
+  if (!ALLOWED_TEST_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Host '${parsedUrl.hostname}' is not allowed. Must be localhost, 127.0.0.1, or ::1`
+    );
+  }
+
+  const dbName = parsedUrl.pathname.replace(/^\//, "").toLowerCase();
+  if (!dbName.endsWith("_test")) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Database name must end with '_test'. Got: ${dbName}`
+    );
+  }
+
+  const unsafeMarkers = ["prod", "production", "staging"];
+  for (const marker of unsafeMarkers) {
+    if (dbName.includes(marker)) {
+      throw new JurisprudenceMigrationTestHarnessError(
+        `Database name contains unsafe marker '${marker}'. Got: ${dbName}`
+      );
+    }
+  }
+
+  const currentPort = parsedUrl.port || "5432";
+  if (currentPort === "5432") {
+    throw new JurisprudenceMigrationTestHarnessError(
+      "Port 5432 is the standard PostgreSQL system port. An isolated disposable test cluster must run on a dedicated non-standard test port."
+    );
+  }
+  const currentKey = `${parsedUrl.hostname.toLowerCase()}:${currentPort}/${dbName}`;
+
+  for (const key of RUNTIME_COLLISION_KEYS) {
+    const rawVal = env[key];
+    if (rawVal) {
+      try {
+        const p = new URL(rawVal);
+        const pPort = p.port || "5432";
+        const pDb = p.pathname.replace(/^\//, "").toLowerCase();
+        const pKey = `${p.hostname.toLowerCase()}:${pPort}/${pDb}`;
+        if (pKey === currentKey) {
+          throw new JurisprudenceMigrationTestHarnessError(
+            `Target collides with runtime environment variable ${key}`
+          );
+        }
+      } catch (err) {
+        if (err instanceof JurisprudenceMigrationTestHarnessError) {
+          throw err;
+        }
+      }
+    }
+  }
+
   return parsedUrl;
 }
 
@@ -183,10 +255,17 @@ function validateAdminDatabaseUrl(
       `Invalid admin protocol: ${protocol}`
     );
   }
+
+  if (!ALLOWED_TEST_HOSTS.has(adminUrl.hostname.toLowerCase())) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Admin host '${adminUrl.hostname}' is not allowed. Must be localhost, 127.0.0.1, or ::1`
+    );
+  }
+
   const runnerPort = runnerUrl.port || "5432";
   const adminPort = adminUrl.port || "5432";
   if (
-    adminUrl.hostname !== runnerUrl.hostname ||
+    adminUrl.hostname.toLowerCase() !== runnerUrl.hostname.toLowerCase() ||
     adminPort !== runnerPort ||
     adminUrl.pathname !== runnerUrl.pathname
   ) {
@@ -194,7 +273,144 @@ function validateAdminDatabaseUrl(
       "Admin and runner connection strings must target the exact same database"
     );
   }
+
+  if (adminUrl.username === runnerUrl.username) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      "Admin and Runner must use different identities"
+    );
+  }
+
   return adminUrl;
+}
+
+async function assertExclusiveDisposableCluster(
+  adminReserved: postgres.Sql,
+  runnerRoleName: string
+): Promise<void> {
+  // 1. Verificación obligatoria de versión de PostgreSQL: exactamente PostgreSQL 17
+  const versionRows = await adminReserved`
+    SELECT current_setting('server_version_num')::int AS ver, version() AS full_version
+  `;
+  const serverVersion = versionRows[0]?.["ver"];
+  if (
+    typeof serverVersion !== "number" ||
+    serverVersion < 170000 ||
+    serverVersion >= 180000
+  ) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `PostgreSQL 17 is strictly required. Detected: ${String(versionRows[0]?.["full_version"] || "unknown")}`
+    );
+  }
+
+  // 2. Verificación física del sistema de archivos: el data_directory debe residir en almacenamiento temporal/efímero
+  const dirRows = await adminReserved`SHOW data_directory`;
+  const dataDir = requireStringField(dirRows[0], "data_directory")
+    .toLowerCase()
+    .replace(/\\/g, "/");
+
+  const isEphemeralPath =
+    dataDir.includes("/temp/") ||
+    dataDir.includes("/tmp/") ||
+    dataDir.includes("buholex_pg17_data") ||
+    dataDir.includes("/appdata/local/temp");
+
+  const isPermanentProductionPath =
+    dataDir.startsWith("/var/lib/postgresql") ||
+    dataDir.startsWith("/etc/postgresql") ||
+    dataDir.includes("/program files/postgresql/17/data") ||
+    dataDir.includes("/program files/postgresql/data");
+
+  if (!isEphemeralPath || isPermanentProductionPath) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Cluster data directory '${dataDir}' is not in an ephemeral temporary path. ` +
+      `Refusing to execute destructive test operations on permanent or non-ephemeral cluster storage.`
+    );
+  }
+
+  // 3. Verificación de socket local/loopback
+  const loopbackRows = await adminReserved`
+    SELECT inet_server_addr() AS s_addr, inet_client_addr() AS c_addr
+  `;
+  const sAddr = loopbackRows[0]?.["s_addr"];
+  const cAddr = loopbackRows[0]?.["c_addr"];
+  if (typeof sAddr === "string" && !ALLOWED_TEST_HOSTS.has(sAddr)) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Non-loopback server address detected: ${sAddr}`
+    );
+  }
+  if (typeof cAddr === "string" && !ALLOWED_TEST_HOSTS.has(cAddr)) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Non-loopback client address detected: ${cAddr}`
+    );
+  }
+
+  // 4. Verificación de exclusividad a nivel de clúster completo: ningún backend de cliente activo adicional
+  const activeClients = await adminReserved`
+    SELECT pid, usename, client_addr, application_name
+    FROM pg_stat_activity
+    WHERE pid != pg_backend_pid()
+      AND backend_type = 'client backend'
+  `;
+  if (activeClients.length > 0) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      `Non-exclusive database cluster: ${activeClients.length} active client backend(s) detected across cluster`
+    );
+  }
+
+  // 5. Verificación de bases hermanas: sólo bases template o de prueba en el clúster
+  const siblingDbs = await adminReserved`
+    SELECT datname
+    FROM pg_database
+    WHERE datistemplate = false
+  `;
+  for (const row of siblingDbs) {
+    const dbName = requireStringField(row, "datname").toLowerCase();
+    if (dbName.includes("prod") || dbName.includes("staging")) {
+      throw new JurisprudenceMigrationTestHarnessError(
+        `Non-disposable database detected in cluster: ${dbName}`
+      );
+    }
+    if (dbName !== "postgres" && !dbName.endsWith("_test")) {
+      throw new JurisprudenceMigrationTestHarnessError(
+        `Unrecognized non-test database in cluster: ${dbName}. An exclusive disposable test cluster must not contain foreign databases.`
+      );
+    }
+  }
+
+  // 6. Verificación de privilegios de identidad Admin
+  const adminRows = await adminReserved`
+    SELECT rolsuper, rolcreaterole, rolcanlogin
+    FROM pg_roles
+    WHERE rolname = current_user
+  `;
+  const adminUser = adminRows[0];
+  if (
+    !adminUser ||
+    !adminUser["rolcanlogin"] ||
+    (!adminUser["rolsuper"] && !adminUser["rolcreaterole"])
+  ) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      "Admin role lacks required superuser/createrole privileges"
+    );
+  }
+
+  // 7. Verificación de privilegios de identidad Runner
+  const runnerRows = await adminReserved`
+    SELECT rolsuper, rolcreaterole, rolcanlogin
+    FROM pg_roles
+    WHERE rolname = ${runnerRoleName}
+  `;
+  const runnerUser = runnerRows[0];
+  if (
+    !runnerUser ||
+    !runnerUser["rolcanlogin"] ||
+    runnerUser["rolsuper"] ||
+    runnerUser["rolcreaterole"]
+  ) {
+    throw new JurisprudenceMigrationTestHarnessError(
+      "Runner role must be unprivileged login-capable"
+    );
+  }
 }
 
 interface WorkspaceResourceTracker {
@@ -222,7 +438,7 @@ async function rollbackWorkspaceResources(
 ): Promise<void> {
   for (const roleName of tracker.runnerGrantedRoles) {
     try {
-      await adminReserved.unsafe(`REVOKE ${roleName} FROM ${runnerRoleName}`);
+      await adminReserved.unsafe(`REVOKE "${roleName}" FROM "${runnerRoleName}"`);
     } catch {
       // Best effort cleanup
     }
@@ -257,8 +473,8 @@ async function rollbackWorkspaceResources(
   for (const roleName of orderedRolesToDrop) {
     if (tracker.rolesCreatedByThisRun.has(roleName)) {
       try {
-        await adminReserved.unsafe(`DROP OWNED BY ${roleName}`);
-        await adminReserved.unsafe(`DROP ROLE IF EXISTS ${roleName}`);
+        await adminReserved.unsafe(`DROP OWNED BY "${roleName}"`);
+        await adminReserved.unsafe(`DROP ROLE IF EXISTS "${roleName}"`);
       } catch {
         // Best effort cleanup
       }
@@ -271,12 +487,15 @@ async function withAppliedWorkspaceConversationMigrations<T>(
 ): Promise<T> {
   const runnerUrl = validateTestDatabaseUrl(process.env);
   const adminUrl = validateAdminDatabaseUrl(process.env, runnerUrl);
+  const runnerRoleName = runnerUrl.username;
 
   const acquiredLocks: string[] = [];
   const tracker = createWorkspaceResourceTracker();
 
   let adminReserved: postgres.Sql | null = null;
   let runnerSql: postgres.Sql | null = null;
+  let primaryError: unknown = null;
+  let cleanupError: unknown = null;
 
   try {
     adminReserved = postgres(adminUrl.toString(), {
@@ -290,6 +509,9 @@ async function withAppliedWorkspaceConversationMigrations<T>(
       connect_timeout: 10,
     });
 
+    // Validar exclusividad y destino antes de cualquier bloqueo, migración o limpieza
+    await assertExclusiveDisposableCluster(adminReserved, runnerRoleName);
+
     const migrationsDir = join(process.cwd(), "database", "migrations");
 
     for (const lockKey of WORKSPACE_CANONICAL_LOCK_KEYS) {
@@ -302,22 +524,19 @@ async function withAppliedWorkspaceConversationMigrations<T>(
       acquiredLocks.push(lockKey);
     }
 
-    for (const fileName of WORKSPACE_CONVERSATION_MIGRATION_CHAIN_FILES) {
-      const sqlContent = readFileSync(join(migrationsDir, fileName), "utf8");
-      await adminReserved.unsafe(sqlContent);
-
-      const postSchemas = await adminReserved`
+    // Comprobación de seguridad Fail-Closed:
+    // Si existen recursos administrados preexistentes sin propiedad demostrada,
+    // se aborta de inmediato sin ejecutar ninguna migración ni DROP destructivo.
+    const preExistingManagedSchemas = (
+      await adminReserved`
         SELECT nspname
         FROM pg_namespace
         WHERE nspname IN ('authorization', 'hermes_control', 'workspace_private')
-      `;
-      for (const sRow of postSchemas) {
-        tracker.schemasCreatedByThisRun.add(
-          requireStringField(sRow, "nspname")
-        );
-      }
+      `
+    ).map((r) => requireStringField(r, "nspname"));
 
-      const postRoles = await adminReserved`
+    const preExistingManagedRoles = (
+      await adminReserved`
         SELECT rolname
         FROM pg_roles
         WHERE rolname IN (
@@ -331,16 +550,64 @@ async function withAppliedWorkspaceConversationMigrations<T>(
           'complaints_authorization_runtime',
           'complaints_authorization_login'
         )
-      `;
-      for (const rRow of postRoles) {
-        const name = requireStringField(rRow, "rolname");
-        if (isManagedWorkspaceRole(name)) {
-          tracker.rolesCreatedByThisRun.add(name);
+      `
+    ).map((r) => requireStringField(r, "rolname"));
+
+    if (
+      preExistingManagedSchemas.length > 0 ||
+      preExistingManagedRoles.length > 0
+    ) {
+      throw new JurisprudenceMigrationTestHarnessError(
+        `Pre-existing managed workspace resources detected in target database: ` +
+        `schemas=[${preExistingManagedSchemas.join(", ")}], roles=[${preExistingManagedRoles.join(", ")}]. ` +
+        `Refusing to proceed or drop unowned resources. An isolated or clean disposable database is required.`
+      );
+    }
+
+    const preExistingSchemas = new Set(preExistingManagedSchemas);
+    const preExistingRoles = new Set(preExistingManagedRoles);
+
+    for (const fileName of WORKSPACE_CONVERSATION_MIGRATION_CHAIN_FILES) {
+      const sqlContent = readFileSync(join(migrationsDir, fileName), "utf8");
+      try {
+        await adminReserved.unsafe(sqlContent);
+      } finally {
+        const postSchemas = await adminReserved`
+          SELECT nspname
+          FROM pg_namespace
+          WHERE nspname IN ('authorization', 'hermes_control', 'workspace_private')
+        `;
+        for (const sRow of postSchemas) {
+          const s = requireStringField(sRow, "nspname");
+          if (!preExistingSchemas.has(s)) {
+            tracker.schemasCreatedByThisRun.add(s);
+          }
+        }
+
+        const postRoles = await adminReserved`
+          SELECT rolname
+          FROM pg_roles
+          WHERE rolname IN (
+            'workspace_coordinator_runtime',
+            'workspace_coordinator_login',
+            'workspace_private_runtime',
+            'workspace_private_login',
+            'hermes_control_runtime',
+            'hermes_control_login',
+            'operator_authorization_runtime',
+            'complaints_authorization_runtime',
+            'complaints_authorization_login'
+          )
+        `;
+        for (const rRow of postRoles) {
+          const name = requireStringField(rRow, "rolname");
+          if (isManagedWorkspaceRole(name) && !preExistingRoles.has(name)) {
+            tracker.rolesCreatedByThisRun.add(name);
+          }
         }
       }
     }
 
-    const runnerRoleName = runnerUrl.username;
     const rolesToGrantRunner: WorkspaceTestRoleName[] = [
       "workspace_coordinator_login",
       "workspace_coordinator_runtime",
@@ -360,6 +627,9 @@ async function withAppliedWorkspaceConversationMigrations<T>(
     }
 
     return await fn(adminReserved, runnerSql);
+  } catch (err) {
+    primaryError = err;
+    throw err;
   } finally {
     if (adminReserved) {
       const runnerRoleName = runnerUrl.username;
@@ -369,24 +639,46 @@ async function withAppliedWorkspaceConversationMigrations<T>(
           runnerRoleName,
           tracker
         );
-      } finally {
-        for (const lockKey of acquiredLocks.reverse()) {
-          try {
-            await adminReserved`
-              SELECT pg_advisory_unlock(
-                hashtext(${WORKSPACE_CANONICAL_LOCK_NAMESPACE}),
-                hashtext(${lockKey})
-              )
-            `;
-          } catch {
-            // Best effort release
-          }
+      } catch (err) {
+        if (!primaryError && !cleanupError) {
+          cleanupError = err;
         }
-        await adminReserved.end();
+      }
+
+      for (const lockKey of acquiredLocks.reverse()) {
+        try {
+          await adminReserved`
+            SELECT pg_advisory_unlock(
+              hashtext(${WORKSPACE_CANONICAL_LOCK_NAMESPACE}),
+              hashtext(${lockKey})
+            )
+          `;
+        } catch {
+          // Best effort release
+        }
+      }
+
+      try {
+        await adminReserved.end({ timeout: 5 });
+      } catch (err) {
+        if (!primaryError && !cleanupError) {
+          cleanupError = err;
+        }
       }
     }
+
     if (runnerSql) {
-      await runnerSql.end();
+      try {
+        await runnerSql.end({ timeout: 5 });
+      } catch (err) {
+        if (!primaryError && !cleanupError) {
+          cleanupError = err;
+        }
+      }
+    }
+
+    if (!primaryError && cleanupError) {
+      throw cleanupError;
     }
   }
 }
@@ -2745,50 +3037,107 @@ describe("EVII-01B.3E: Real PostgreSQL 17 Physical Proofs (VERIFIED_ON_REAL_POST
           });
           expect(resLockBInitial.kind).toBe("completed_success");
 
-          const client2Sql = postgres(process.env.JURISPRUDENCE_MIGRATION_TEST_ADMIN_URL!);
-          const client2PidRes = await client2Sql`SELECT pg_backend_pid() AS pid`;
-          const client2Pid = Number(client2PidRes[0]?.pid);
-
-          let onLockedSignalB!: () => void;
-          const onLockedPromiseB = new Promise<void>((r) => { onLockedSignalB = r; });
-          let resumeSignalB!: () => void;
-          const resumePromiseB = new Promise<void>((r) => { resumeSignalB = r; });
-
-          const blockingOrchestratorB = new PostgresWorkspaceConversationOrchestrator({
-            tx1Service,
-            tx2Service,
-            tx3Service,
-            coordinator: crossSchemaCoordinator,
-            encryptionKey: testKey,
-            encryptionKeyVersion: testKeyVersion,
-            now: () => now,
-            onReplayLocked: async () => {
-              onLockedSignalB();
-              await resumePromiseB;
-            },
+          const client2Sql = postgres(process.env.JURISPRUDENCE_MIGRATION_TEST_ADMIN_URL!, {
+            max: 1,
+            idle_timeout: 20,
+            connect_timeout: 10,
           });
 
-          // Iniciar Replay que adquiere bloqueos de fila FOR UPDATE y se pausa
-          const replayExecutionPromiseB = blockingOrchestratorB.processConversationMessage(subjectA, {
-            conversationId: convLockB,
-            messageText: "Pregunta inicial Prueba B",
-            idempotencyKey: "flow_lock_b_idem",
+          let client2Pid: number | null = null;
+          let isResumedB = false;
+          let resumeSignalB: () => void = () => {};
+          const resumePromiseB = new Promise<void>((r) => {
+            resumeSignalB = () => {
+              if (!isResumedB) {
+                isResumedB = true;
+                r();
+              }
+            };
           });
 
-          // Esperar a que el Replay adquiera los bloqueos de fila FOR UPDATE
-          await onLockedPromiseB;
+          const ON_LOCKED_TIMEOUT_MS = 5000;
+          let timeoutTimerB: ReturnType<typeof setTimeout> | null = null;
 
-          // Conexión 2 intenta actualizar la fila bloqueada
-          const archivePromiseB = (async () => {
-            await client2Sql`
-              UPDATE workspace_private.conversations
-              SET lifecycle_status = 'archived', archived_at = ${now.toISOString()}
-              WHERE id = ${convLockB}::uuid
-            `;
-          })();
+          let onLockedSignalB: () => void = () => {};
+          let onLockedRejectB: (err: unknown) => void = () => {};
+          const onLockedPromiseB = new Promise<void>((resolve, reject) => {
+            onLockedSignalB = () => {
+              if (timeoutTimerB) {
+                clearTimeout(timeoutTimerB);
+                timeoutTimerB = null;
+              }
+              resolve();
+            };
+            onLockedRejectB = (err: unknown) => {
+              if (timeoutTimerB) {
+                clearTimeout(timeoutTimerB);
+                timeoutTimerB = null;
+              }
+              reject(err);
+            };
+            timeoutTimerB = setTimeout(() => {
+              timeoutTimerB = null;
+              reject(
+                new Error(
+                  `Timed out waiting for onReplayLocked after ${ON_LOCKED_TIMEOUT_MS}ms`
+                )
+              );
+            }, ON_LOCKED_TIMEOUT_MS);
+          });
 
-          // Demostrar físicamente en PostgreSQL que el ARCHIVE concurrente queda bloqueado por el REPLAY
+          let archivePromiseB: Promise<void> | null = null;
+          let replayExecutionPromiseB: Promise<WorkspaceConversationOrchestratorResult> | null = null;
+
           try {
+            const client2PidRes = await client2Sql`SELECT pg_backend_pid() AS pid`;
+            client2Pid = Number(client2PidRes[0]?.pid);
+
+            const blockingOrchestratorB = new PostgresWorkspaceConversationOrchestrator({
+              tx1Service,
+              tx2Service,
+              tx3Service,
+              coordinator: crossSchemaCoordinator,
+              encryptionKey: testKey,
+              encryptionKeyVersion: testKeyVersion,
+              now: () => now,
+              onReplayLocked: async () => {
+                onLockedSignalB();
+                await resumePromiseB;
+              },
+            });
+
+            // Iniciar Replay que adquiere bloqueos de fila FOR UPDATE y se pausa
+            replayExecutionPromiseB = blockingOrchestratorB.processConversationMessage(subjectA, {
+              conversationId: convLockB,
+              messageText: "Pregunta inicial Prueba B",
+              idempotencyKey: "flow_lock_b_idem",
+            });
+
+            // Propagar de inmediato cualquier error o terminación prematura antes de adquirir los locks
+            replayExecutionPromiseB.then(
+              () => {
+                onLockedRejectB(
+                  new Error("Replay completed prematurely before onReplayLocked was called")
+                );
+              },
+              (err: unknown) => {
+                onLockedRejectB(err);
+              }
+            );
+
+            // Esperar a que el Replay adquiera los bloqueos de fila FOR UPDATE
+            await onLockedPromiseB;
+
+            // Conexión 2 intenta actualizar la fila bloqueada
+            archivePromiseB = (async () => {
+              await client2Sql`
+                UPDATE workspace_private.conversations
+                SET lifecycle_status = 'archived', archived_at = ${now.toISOString()}
+                WHERE id = ${convLockB}::uuid
+              `;
+            })();
+
+            // Demostrar físicamente en PostgreSQL que el ARCHIVE concurrente queda bloqueado por el REPLAY
             let blockersDetectedB = false;
             for (let attempt = 0; attempt < 50; attempt++) {
               const blockingStat = await adminSql`
@@ -2802,25 +3151,63 @@ describe("EVII-01B.3E: Real PostgreSQL 17 Physical Proofs (VERIFIED_ON_REAL_POST
               await new Promise((r) => setTimeout(r, 25));
             }
             expect(blockersDetectedB).toBe(true);
-          } finally {
+
             // Reanudar Replay para que complete y confirme
             resumeSignalB();
+
+            // Esperar ambas operaciones concurrentes para asegurar propagación de errores y completitud
+            const [resLockBReplay] = await Promise.all([
+              replayExecutionPromiseB,
+              archivePromiseB,
+            ]);
+
+            expect(resLockBReplay.kind).toBe("completed_success");
+            if (resLockBReplay.kind === "completed_success") {
+              expect(resLockBReplay.isReplay).toBe(true);
+            }
+
+            const convLockBAfter = await adminSql`
+              SELECT lifecycle_status FROM workspace_private.conversations WHERE id = ${convLockB}::uuid
+            `;
+            expect(convLockBAfter[0]?.lifecycle_status).toBe("archived");
+          } finally {
+            if (timeoutTimerB) {
+              clearTimeout(timeoutTimerB);
+              timeoutTimerB = null;
+            }
+
+            // Garantizar la liberación incondicional de barreras y promesas
+            resumeSignalB();
+
+            if (archivePromiseB) {
+              if (client2Pid !== null) {
+                try {
+                  await adminSql`SELECT pg_cancel_backend(${client2Pid})`;
+                } catch {
+                  // Best effort cancellation if still blocked
+                }
+              }
+              try {
+                await archivePromiseB;
+              } catch {
+                // Best effort
+              }
+            }
+
+            if (replayExecutionPromiseB) {
+              try {
+                await replayExecutionPromiseB;
+              } catch {
+                // Best effort
+              }
+            }
+
+            try {
+              await client2Sql.end({ timeout: 5 });
+            } catch {
+              // Best effort close
+            }
           }
-
-          const resLockBReplay = await replayExecutionPromiseB;
-          expect(resLockBReplay.kind).toBe("completed_success");
-          if (resLockBReplay.kind === "completed_success") {
-            expect(resLockBReplay.isReplay).toBe(true);
-          }
-
-          // ARCHIVE se confirma una vez que el Replay liberó los bloqueos
-          await archivePromiseB;
-          await client2Sql.end();
-
-          const convLockBAfter = await adminSql`
-            SELECT lifecycle_status FROM workspace_private.conversations WHERE id = ${convLockB}::uuid
-          `;
-          expect(convLockBAfter[0]?.lifecycle_status).toBe("archived");
 
           // PRUEBA C: Proyecto padre archived mientras la conversación está active
           const projLockC = "66666666-6666-4666-8666-666666666623";
