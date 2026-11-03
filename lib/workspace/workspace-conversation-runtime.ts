@@ -209,6 +209,7 @@ export function createWorkspaceConversationRuntime(
       });
 
       tx2Service = new PostgresWorkspaceTx2Service({
+        coordinator,
         roleRunner,
         boundaryCoordinator,
         quotaCoordinator,

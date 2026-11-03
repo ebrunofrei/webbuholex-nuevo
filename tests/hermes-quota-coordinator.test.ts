@@ -35,6 +35,7 @@ interface StoredOperation {
   reservedExpiresAt: Date;
   dispatchStartedAt: Date | null;
   completedAt: Date | null;
+  dispatchConsumedAt?: Date | null;
   updatedAt: Date;
 }
 
@@ -82,12 +83,14 @@ function markFakeProviderDispatchStarted(
   store?: StatefulQuotaStore,
   leaseId = "lease-canonical-1",
   at: Date = new Date("2026-05-01T00:05:00.000Z"),
-  expiresAt = new Date(Date.now() + 60_000)
+  expiresAt = new Date(Date.now() + 60_000),
+  dispatchConsumedAt: Date | null = at
 ): StoredLease | undefined {
   op.status = "provider_dispatch_started";
   op.userQuotaStatus = "reserved";
   op.platformCostStatus = "indeterminate";
   op.dispatchStartedAt = at;
+  op.dispatchConsumedAt = dispatchConsumedAt;
   op.completedAt = null;
   if (store) {
     const lease: StoredLease = {
@@ -650,6 +653,22 @@ function createFakeTx(store: StatefulQuotaStore): HermesControlTransaction {
           },
         }),
       }),
+    }),
+
+    delete: (table: unknown) => ({
+      where: (condition: unknown) => {
+        const tableConfig = getTableConfig(table as PgTable);
+        if (tableConfig.name === "concurrency_leases") {
+          const vals = extractSqlValues(condition);
+          const opId = vals[0] as string;
+          for (const [k, v] of store.leases.entries()) {
+            if (v.operationId === opId) {
+              store.leases.delete(k);
+            }
+          }
+        }
+        return Promise.resolve([]);
+      },
     }),
 
     execute: (queryObj: unknown) => {

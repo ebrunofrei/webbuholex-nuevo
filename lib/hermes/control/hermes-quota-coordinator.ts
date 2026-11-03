@@ -4,7 +4,7 @@
  * Phase: HERMES-PROD-A3.4 / HERMES-PROD-A3.4C
  */
 
-import { eq, and, gt, gte, lte, inArray, sql } from "drizzle-orm";
+import { eq, and, gt, gte, lte, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import * as schema from "@/database/schema";
 import {
@@ -190,6 +190,7 @@ function assertSourceOperationCoherent(op: {
   userQuotaStatus: HermesUserQuotaStatus;
   dispatchStartedAt: Date | null;
   completedAt: Date | null;
+  dispatchConsumedAt?: Date | null;
 }): void {
   if (!isValidOperationStatusCombination(op.status, op.platformCostStatus, op.userQuotaStatus)) {
     throw new HermesControlPersistenceError("persistence_inconsistency");
@@ -425,16 +426,16 @@ export type HermesReconciliationResult =
   | {
       readonly kind: "reconciled";
       readonly operationId: string;
-      readonly status: "outcome_unknown";
-      readonly userQuotaStatus: "policy_pending";
-      readonly platformCostStatus: "indeterminate";
+      readonly status: "outcome_unknown" | "released";
+      readonly userQuotaStatus: "policy_pending" | "released";
+      readonly platformCostStatus: "indeterminate" | "none";
       readonly units: number;
     }
   | {
       readonly kind: "already_finalized";
       readonly operationId: string;
-      readonly status: "outcome_unknown";
-      readonly userQuotaStatus: "policy_pending";
+      readonly status: "outcome_unknown" | "released";
+      readonly userQuotaStatus: "policy_pending" | "released";
     }
   | {
       readonly kind: "lease_still_active";
@@ -1553,7 +1554,8 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
           op.status !== "provider_dispatch_started" ||
           op.userQuotaStatus !== "reserved" ||
           op.platformCostStatus !== "indeterminate" ||
-          !canTransitionOperationStatus(op.status, "outcome_unknown")
+          (!canTransitionOperationStatus(op.status, "outcome_unknown") &&
+            !canTransitionOperationStatus(op.status, "released"))
         ) {
           return {
             kind: "invalid_state",
@@ -1575,6 +1577,83 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
           return { kind: "lease_still_active", operationId };
         }
 
+        const isPreDispatchUnconsumed =
+          op.dispatchConsumedAt === null &&
+          op.feature === "workspace_conversation";
+
+        if (isPreDispatchUnconsumed) {
+          // Caso A: dispatch_consumed_at IS NULL y el lease expiró:
+          // La operación nunca consumió autorización ni salió a la red.
+          // Cancelar de forma limpia:
+          // status = 'released', user_quota_status = 'released', platform_cost_status = 'none'
+          // reserved_units -= units (sin pending_units)
+          // Eliminar lease remanente si existiera.
+          // completed_at = authorityNow
+          assertValidOperationStatusCombination("released", "none", "released");
+
+          // Step A: Clean up any remaining expired lease row BEFORE mutating quota to preserve canonical lock hierarchy
+          await tx
+            .delete(concurrencyLeases)
+            .where(eq(concurrencyLeases.operationId, operationId));
+
+          // Step B: Reclaim reserved quota in subject_quota_usage
+          const quotaUpdated = await tx
+            .update(subjectQuotaUsage)
+            .set({
+              reservedUnits: sql`${subjectQuotaUsage.reservedUnits} - ${op.units}`,
+              updatedAt: sql`now()`,
+            })
+            .where(
+              and(
+                eq(subjectQuotaUsage.subjectId, op.subjectId),
+                eq(subjectQuotaUsage.periodStart, op.quotaPeriodStart),
+                eq(subjectQuotaUsage.periodEnd, op.quotaPeriodEnd),
+                gte(subjectQuotaUsage.reservedUnits, op.units)
+              )
+            )
+            .returning({ subjectId: subjectQuotaUsage.subjectId });
+
+          if (quotaUpdated.length !== 1) {
+            throw new HermesControlPersistenceError("quota_aggregate_mutation_mismatch");
+          }
+
+          const opUpdated = await tx
+            .update(analysisOperations)
+            .set({
+              status: "released",
+              userQuotaStatus: "released",
+              platformCostStatus: "none",
+              completedAt: authorityNow,
+              updatedAt: authorityNow,
+            })
+            .where(
+              and(
+                eq(analysisOperations.id, operationId),
+                eq(analysisOperations.status, "provider_dispatch_started"),
+                eq(analysisOperations.userQuotaStatus, "reserved"),
+                eq(analysisOperations.platformCostStatus, "indeterminate"),
+                isNull(analysisOperations.dispatchConsumedAt)
+              )
+            )
+            .returning({ id: analysisOperations.id });
+
+          if (opUpdated.length !== 1) {
+            throw new HermesControlPersistenceError("operation_status_mutation_mismatch");
+          }
+
+          return {
+            kind: "reconciled",
+            operationId,
+            status: "released",
+            userQuotaStatus: "released",
+            platformCostStatus: "none",
+            units: op.units,
+          };
+        }
+
+        // Caso B: dispatch_consumed_at IS NOT NULL y el lease expiró:
+        // la operación sí se comprometió y pudo haber salido a la red.
+        // Mantener la reconciliación actual:
         assertValidOperationStatusCombination("outcome_unknown", "indeterminate", "policy_pending");
 
         // Step 7: Mutate subject_quota_usage: reserved_units -= units, pending_units += units
@@ -1724,6 +1803,7 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
   ): Promise<{
     id: string;
     subjectId: string;
+    feature?: string | undefined;
     status: HermesOperationStatus;
     userQuotaStatus: HermesUserQuotaStatus;
     platformCostStatus: HermesPlatformCostStatus;
@@ -1733,11 +1813,13 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
     reservedExpiresAt: Date;
     dispatchStartedAt: Date | null;
     completedAt: Date | null;
+    dispatchConsumedAt: Date | null;
   } | null> {
     const rows = await tx
       .select({
         id: analysisOperations.id,
         subjectId: analysisOperations.subjectId,
+        feature: analysisOperations.feature,
         status: analysisOperations.status,
         userQuotaStatus: analysisOperations.userQuotaStatus,
         platformCostStatus: analysisOperations.platformCostStatus,
@@ -1747,6 +1829,7 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
         reservedExpiresAt: analysisOperations.reservedExpiresAt,
         dispatchStartedAt: analysisOperations.dispatchStartedAt,
         completedAt: analysisOperations.completedAt,
+        dispatchConsumedAt: analysisOperations.dispatchConsumedAt,
       })
       .from(analysisOperations)
       .where(eq(analysisOperations.id, operationId))
@@ -1760,6 +1843,7 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
     return {
       id: row.id,
       subjectId: row.subjectId,
+      feature: row.feature ? String(row.feature) : undefined,
       status: parseHermesOperationStatus(row.status),
       userQuotaStatus: parseHermesUserQuotaStatus(row.userQuotaStatus),
       platformCostStatus: parseHermesPlatformCostStatus(row.platformCostStatus),
@@ -1769,6 +1853,7 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
       reservedExpiresAt: row.reservedExpiresAt,
       dispatchStartedAt: parseNullableDate(row.dispatchStartedAt),
       completedAt: parseNullableDate(row.completedAt),
+      dispatchConsumedAt: parseNullableDate(row.dispatchConsumedAt),
     };
   }
 

@@ -877,6 +877,16 @@ export class PostgresWorkspaceConversationOrchestrator {
             kind: "provider_dispatch_already_started",
             operationId: tx1Res.operationId,
           };
+        case "conversation_inactive":
+          return {
+            kind: "conversation_inactive",
+            conversationId: input.conversationId,
+          };
+        case "conversation_not_found":
+          return {
+            kind: "conversation_not_found",
+            conversationId: input.conversationId,
+          };
         case "control_unavailable":
           return {
             kind: "control_unavailable",

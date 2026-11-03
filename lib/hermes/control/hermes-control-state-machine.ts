@@ -33,6 +33,7 @@ export function getAllowedNextOperationStatuses(
         "completed_validation_failure",
         "completed_grounding_failure",
         "outcome_unknown",
+        "released",
       ] as const;
     case "released":
     case "expired_before_dispatch":
@@ -160,6 +161,7 @@ export interface LifecycleTimestampsInput {
   status: HermesOperationStatus;
   dispatchStartedAt: Date | string | null;
   completedAt: Date | string | null;
+  dispatchConsumedAt?: Date | string | null;
 }
 
 /**
@@ -168,10 +170,14 @@ export interface LifecycleTimestampsInput {
  * - provider_dispatch_started: dispatchStartedAt MUST be non-null, completedAt MUST be null.
  * - completed_*: dispatchStartedAt MUST be non-null, completedAt MUST be non-null.
  * - outcome_unknown: dispatchStartedAt MUST be non-null.
- * - released / expired_before_dispatch: dispatchStartedAt MUST be null.
+ * - released:
+ *     - Scenario A (Pre-TX2.A): dispatchStartedAt MUST be null, dispatchConsumedAt MUST NOT be set.
+ *     - Scenario B (Post-TX2.A pre-dispatch cancellation): dispatchStartedAt MUST be non-null,
+ *       completedAt MUST be non-null, and dispatchConsumedAt MUST be explicitly null.
+ * - expired_before_dispatch: dispatchStartedAt MUST be null.
  */
 export function isValidLifecycleTimestamps(input: LifecycleTimestampsInput): boolean {
-  const { status, dispatchStartedAt, completedAt } = input;
+  const { status, dispatchStartedAt, completedAt, dispatchConsumedAt } = input;
   switch (status) {
     case "reserved":
       return dispatchStartedAt === null && completedAt === null;
@@ -186,6 +192,13 @@ export function isValidLifecycleTimestamps(input: LifecycleTimestampsInput): boo
       // completedAt may be null or set if reconciled.
       return dispatchStartedAt !== null;
     case "released":
+      if (dispatchStartedAt === null) {
+        // Scenario A: Pre-TX2.A release (from reserved)
+        return dispatchConsumedAt ? false : true;
+      }
+      // Scenario B: Post-TX2.A terminal pre-dispatch cancellation (from provider_dispatch_started, before TX2.B commit)
+      // Exclusively allowed when dispatch was started, completedAt is non-null, and dispatchConsumedAt is explicitly null.
+      return completedAt !== null && dispatchConsumedAt === null;
     case "expired_before_dispatch":
       // Pre-provider dispatch aborts; dispatch was never started.
       return dispatchStartedAt === null;

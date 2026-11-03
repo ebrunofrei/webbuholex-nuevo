@@ -936,6 +936,7 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
     reservedExpiresAt: Date;
     dispatchStartedAt: Date | null;
     completedAt: Date | null;
+    dispatchConsumedAt: Date | null;
   } | null> {
     const rows = await tx
       .select({
@@ -948,6 +949,7 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
         reservedExpiresAt: analysisOperations.reservedExpiresAt,
         dispatchStartedAt: analysisOperations.dispatchStartedAt,
         completedAt: analysisOperations.completedAt,
+        dispatchConsumedAt: analysisOperations.dispatchConsumedAt,
       })
       .from(analysisOperations)
       .where(eq(analysisOperations.id, operationId))
@@ -977,6 +979,10 @@ export class PostgresHermesProviderBoundaryCoordinator implements HermesProvider
       reservedExpiresAt: parseRequiredDate(row.reservedExpiresAt),
       dispatchStartedAt: parseNullableDate(row.dispatchStartedAt),
       completedAt: parseNullableDate(row.completedAt),
+      dispatchConsumedAt:
+        row.dispatchConsumedAt === undefined
+          ? null
+          : parseNullableDate(row.dispatchConsumedAt),
     };
   }
 

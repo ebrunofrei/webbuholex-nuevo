@@ -16,11 +16,15 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, isNull, gte, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import * as schema from "@/database/schema";
-import { withHermesControlRole } from "@/database/roles";
 import type { HermesControlRoleRunner } from "@/lib/hermes/control/hermes-subject-repository";
+import {
+  PostgresWorkspaceCrossSchemaCoordinator,
+  type WorkspaceCrossSchemaTransactionCoordinator,
+} from "./workspace-cross-schema-coordinator";
+import type { WorkspaceCoordinatorTransaction } from "@/database/roles";
 import type {
   HermesProviderBoundaryCoordinator,
   HermesProviderBoundaryLimits,
@@ -46,6 +50,7 @@ import {
 } from "./workspace-tx2-types";
 
 export interface WorkspaceTx2ServiceDependencies {
+  readonly coordinator?: WorkspaceCrossSchemaTransactionCoordinator | undefined;
   readonly db?: PostgresJsDatabase<typeof schema> | undefined;
   readonly roleRunner?: HermesControlRoleRunner | undefined;
   readonly consumptionHandler?: WorkspaceTx2ConsumptionHandler | undefined;
@@ -60,9 +65,56 @@ export interface WorkspaceTx2ServiceDependencies {
 const MIN_TOKEN_SECRET_LENGTH = 32 as const;
 const TOKEN_PREFIX = "v1" as const;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface ExtractedPayloadOperationBinding {
+  readonly operationId?: string | undefined;
+  readonly subjectId?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly scopeKind?: string | undefined;
+  readonly projectId?: string | null | undefined;
+}
+
+function extractPayloadOperationBinding(
+  rawPayload: unknown
+): ExtractedPayloadOperationBinding | null {
+  if (!isPlainRecord(rawPayload)) {
+    return null;
+  }
+  const operationVal = rawPayload["operation"];
+  if (!isPlainRecord(operationVal)) {
+    return null;
+  }
+  return {
+    operationId:
+      typeof operationVal["operationId"] === "string"
+        ? operationVal["operationId"]
+        : undefined,
+    subjectId:
+      typeof operationVal["subjectId"] === "string"
+        ? operationVal["subjectId"]
+        : undefined,
+    conversationId:
+      typeof operationVal["conversationId"] === "string"
+        ? operationVal["conversationId"]
+        : undefined,
+    scopeKind:
+      typeof operationVal["scopeKind"] === "string"
+        ? operationVal["scopeKind"]
+        : undefined,
+    projectId:
+      typeof operationVal["projectId"] === "string" ||
+      operationVal["projectId"] === null
+        ? operationVal["projectId"]
+        : undefined,
+  };
+}
+
 export class PostgresWorkspaceTx2Service {
+  readonly #coordinator: WorkspaceCrossSchemaTransactionCoordinator | undefined;
   readonly #db: PostgresJsDatabase<typeof schema> | undefined;
-  readonly #roleRunner: HermesControlRoleRunner | undefined;
   readonly #consumptionHandler: WorkspaceTx2ConsumptionHandler | undefined;
   readonly #boundaryCoordinator: HermesProviderBoundaryCoordinator;
   readonly #quotaCoordinator: HermesQuotaCoordinator;
@@ -71,6 +123,7 @@ export class PostgresWorkspaceTx2Service {
   readonly #tokenSecret: string;
   readonly #now: () => Date;
   readonly #consumedTokens: Set<string>;
+  #memoizedCoordinator: WorkspaceCrossSchemaTransactionCoordinator | undefined;
 
   constructor(deps: WorkspaceTx2ServiceDependencies) {
     if (!deps.boundaryCoordinator) {
@@ -91,8 +144,8 @@ export class PostgresWorkspaceTx2Service {
         `token_secret_must_have_at_least_${MIN_TOKEN_SECRET_LENGTH}_characters`
       );
     }
+    this.#coordinator = deps.coordinator;
     this.#db = deps.db;
-    this.#roleRunner = deps.roleRunner;
     this.#consumptionHandler = deps.consumptionHandler;
     this.#boundaryCoordinator = deps.boundaryCoordinator;
     this.#quotaCoordinator = deps.quotaCoordinator;
@@ -103,15 +156,20 @@ export class PostgresWorkspaceTx2Service {
     this.#consumedTokens = new Set<string>();
   }
 
-  #resolveRunner(): HermesControlRoleRunner {
-    if (this.#roleRunner) {
-      return this.#roleRunner;
+  #resolveCoordinator(): WorkspaceCrossSchemaTransactionCoordinator {
+    if (this.#coordinator) {
+      return this.#coordinator;
     }
-    const db = this.#db;
-    if (db) {
-      return (cb) => withHermesControlRole(db, cb);
+    if (this.#memoizedCoordinator) {
+      return this.#memoizedCoordinator;
     }
-    throw new WorkspaceTx2ExecutionError("database_or_role_runner_required");
+    if (this.#db) {
+      this.#memoizedCoordinator = new PostgresWorkspaceCrossSchemaCoordinator(
+        this.#db
+      );
+      return this.#memoizedCoordinator;
+    }
+    throw new WorkspaceTx2ExecutionError("coordinator_or_database_required");
   }
 
   /**
@@ -202,26 +260,266 @@ export class PostgresWorkspaceTx2Service {
   }
 
   /**
-   * Authoritative PostgreSQL CAS Consumption of Execution Token.
-   * Atomically verifies the lease and operation state and transitions
-   * dispatch_consumed_at to clock_timestamp() under hermes_control_runtime.
+   * Authoritative PostgreSQL CAS Consumption of Execution Token (TX2.B Barrier).
+   * Atomically locks and verifies the operation, parent project (when project-scoped),
+   * conversation, linked user message, and concurrency lease under
+   * workspace_coordinator_runtime before consuming dispatch_consumed_at.
+   *
+   * Canonical Lock Order (aligned with TX3, TX2.A, HermesQuotaCoordinator, and
+   * top-down parent-to-child FK hierarchy in workspace_private):
+   * 1. hermes_control.analysis_operations (FOR UPDATE)
+   * 2. workspace_private.projects (FOR UPDATE, when scope_kind = 'project')
+   * 3. workspace_private.conversations (FOR UPDATE)
+   * 4. workspace_private.messages (FOR UPDATE)
+   * 5. hermes_control.concurrency_leases (FOR UPDATE)
+   * 6. hermes_control.analysis_operations (CAS UPDATE dispatch_consumed_at)
    */
   async #consumeAuthorization(
-    payload: WorkspaceExecutionTokenPayload
+    payload: WorkspaceExecutionTokenPayload,
+    requestPayload?: unknown
   ): Promise<WorkspaceTx2ConsumptionResult> {
     if (this.#consumptionHandler) {
       return await this.#consumptionHandler(payload);
     }
 
-    const runner = this.#resolveRunner();
+    const coordinator = this.#resolveCoordinator();
+    const callerBinding = extractPayloadOperationBinding(requestPayload);
+    if (callerBinding) {
+      if (
+        (callerBinding.operationId !== undefined &&
+          callerBinding.operationId !== payload.operationId) ||
+        (callerBinding.subjectId !== undefined &&
+          callerBinding.subjectId !== payload.subjectId)
+      ) {
+        return { kind: "rejected", code: "token_mismatch" };
+      }
+    }
 
-    return await runner(async (tx) => {
-      // 1. Verify active lease in concurrency_leases
+    return await coordinator.withTransaction(async (tx) => {
+      // 1. Lock and verify analysis_operations row (owner-scoped, feature-scoped, state-verified)
+      const opRows = await tx
+        .select({
+          id: schema.analysisOperations.id,
+          subjectId: schema.analysisOperations.subjectId,
+          feature: schema.analysisOperations.feature,
+          status: schema.analysisOperations.status,
+          dispatchConsumedAt: schema.analysisOperations.dispatchConsumedAt,
+          units: schema.analysisOperations.units,
+          quotaPeriodStart: schema.analysisOperations.quotaPeriodStart,
+          quotaPeriodEnd: schema.analysisOperations.quotaPeriodEnd,
+        })
+        .from(schema.analysisOperations)
+        .where(eq(schema.analysisOperations.id, payload.operationId))
+        .for("update");
+
+      if (opRows.length === 0) {
+        return { kind: "rejected", code: "not_found" };
+      }
+
+      const op = opRows[0]!;
+      if (op.subjectId !== payload.subjectId) {
+        return { kind: "rejected", code: "owner_mismatch" };
+      }
+      if (op.feature !== WORKSPACE_CONVERSATION_FEATURE) {
+        return { kind: "rejected", code: "feature_mismatch" };
+      }
+      if (op.dispatchConsumedAt !== null) {
+        return { kind: "rejected", code: "token_already_consumed" };
+      }
+      if (op.status === "reserved") {
+        return { kind: "rejected", code: "authorization_not_granted" };
+      }
+      if (op.status !== "provider_dispatch_started") {
+        return { kind: "rejected", code: "already_finalized" };
+      }
+
+      // 2. Resolve immutable linkage (user message -> conversation -> optional parent project)
+      //    before acquiring FOR UPDATE locks top-down on workspace_private hierarchy.
+      const msgLinkRows = await tx
+        .select({
+          id: schema.workspaceMessages.id,
+          conversationId: schema.workspaceMessages.conversationId,
+        })
+        .from(schema.workspaceMessages)
+        .where(
+          and(
+            eq(schema.workspaceMessages.operationId, payload.operationId),
+            eq(schema.workspaceMessages.subjectId, payload.subjectId),
+            eq(schema.workspaceMessages.messageRole, "user")
+          )
+        );
+
+      if (msgLinkRows.length !== 1) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "message_unlinked" };
+      }
+
+      const msgLink = msgLinkRows[0]!;
+      const authoritativeConversationId = msgLink.conversationId;
+
+      if (
+        callerBinding?.conversationId !== undefined &&
+        callerBinding.conversationId !== authoritativeConversationId
+      ) {
+        return { kind: "rejected", code: "token_mismatch" };
+      }
+
+      const convLinkRows = await tx
+        .select({
+          id: schema.workspaceConversations.id,
+          scopeKind: schema.workspaceConversations.scopeKind,
+          projectId: schema.workspaceConversations.projectId,
+        })
+        .from(schema.workspaceConversations)
+        .where(
+          and(
+            eq(schema.workspaceConversations.id, authoritativeConversationId),
+            eq(schema.workspaceConversations.subjectId, payload.subjectId)
+          )
+        );
+
+      if (convLinkRows.length !== 1) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_not_found" };
+      }
+
+      const convLink = convLinkRows[0]!;
+      if (convLink.scopeKind === "general" && convLink.projectId !== null) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_not_found" };
+      }
+      if (convLink.scopeKind === "project" && !convLink.projectId) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_not_found" };
+      }
+
+      // 3. Top-Down Lock 1 in workspace_private: If scope_kind = 'project', lock and verify parent project
+      if (convLink.scopeKind === "project") {
+        const projRows = await tx
+          .select({
+            id: schema.workspaceProjects.id,
+            subjectId: schema.workspaceProjects.subjectId,
+            lifecycleStatus: schema.workspaceProjects.lifecycleStatus,
+          })
+          .from(schema.workspaceProjects)
+          .where(
+            and(
+              eq(schema.workspaceProjects.id, convLink.projectId!),
+              eq(schema.workspaceProjects.subjectId, payload.subjectId)
+            )
+          )
+          .for("update");
+
+        if (projRows.length !== 1) {
+          await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+          return { kind: "rejected", code: "conversation_not_found" };
+        }
+
+        const proj = projRows[0]!;
+        if (proj.lifecycleStatus !== "active") {
+          await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+          return { kind: "rejected", code: "conversation_inactive" };
+        }
+      }
+
+      // 4. Top-Down Lock 2 in workspace_private: Lock and verify authoritative owner-scoped conversation
+      const convRows = await tx
+        .select({
+          id: schema.workspaceConversations.id,
+          subjectId: schema.workspaceConversations.subjectId,
+          scopeKind: schema.workspaceConversations.scopeKind,
+          projectId: schema.workspaceConversations.projectId,
+          lifecycleStatus: schema.workspaceConversations.lifecycleStatus,
+        })
+        .from(schema.workspaceConversations)
+        .where(
+          and(
+            eq(schema.workspaceConversations.id, authoritativeConversationId),
+            eq(schema.workspaceConversations.subjectId, payload.subjectId)
+          )
+        )
+        .for("update");
+
+      if (convRows.length !== 1) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_not_found" };
+      }
+
+      const conv = convRows[0]!;
+      // Authoritative revalidation under conversation lock (EVII-04 Section IV):
+      // Verify that linkage has not drifted between unlocked snapshot and lock acquisition
+      if (
+        conv.scopeKind !== convLink.scopeKind ||
+        conv.projectId !== convLink.projectId
+      ) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_not_found" };
+      }
+
+      if (
+        callerBinding?.scopeKind !== undefined &&
+        callerBinding.scopeKind !== conv.scopeKind
+      ) {
+        return { kind: "rejected", code: "token_mismatch" };
+      }
+      if (
+        callerBinding?.projectId !== undefined &&
+        callerBinding.projectId !== conv.projectId
+      ) {
+        return { kind: "rejected", code: "token_mismatch" };
+      }
+
+      if (conv.lifecycleStatus !== "active") {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_inactive" };
+      }
+
+      // 5. Top-Down Lock 3 in workspace_private: Lock and verify USER message lifecycle_status = 'active'
+      const userMsgRows = await tx
+        .select({
+          id: schema.workspaceMessages.id,
+          subjectId: schema.workspaceMessages.subjectId,
+          conversationId: schema.workspaceMessages.conversationId,
+          turnSequence: schema.workspaceMessages.turnSequence,
+          messageRole: schema.workspaceMessages.messageRole,
+          lifecycleStatus: schema.workspaceMessages.lifecycleStatus,
+        })
+        .from(schema.workspaceMessages)
+        .where(
+          and(
+            eq(schema.workspaceMessages.id, msgLink.id),
+            eq(schema.workspaceMessages.operationId, payload.operationId),
+            eq(schema.workspaceMessages.subjectId, payload.subjectId),
+            eq(schema.workspaceMessages.messageRole, "user")
+          )
+        )
+        .for("update");
+
+      if (userMsgRows.length !== 1) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "message_unlinked" };
+      }
+
+      const userMsg = userMsgRows[0]!;
+      // Authoritative revalidation under message lock (EVII-04 Section IV):
+      if (userMsg.conversationId !== authoritativeConversationId) {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "message_unlinked" };
+      }
+
+      if (userMsg.lifecycleStatus !== "active") {
+        await this.#cancelAuthorizationPreDispatch(tx, payload, op);
+        return { kind: "rejected", code: "conversation_inactive" };
+      }
+
+      // 6. Lock and verify concurrency lease using PostgreSQL authoritative clock
       const leaseRows = await tx
         .select({
           leaseId: schema.concurrencyLeases.leaseId,
           subjectId: schema.concurrencyLeases.subjectId,
+          operationId: schema.concurrencyLeases.operationId,
           expiresAt: schema.concurrencyLeases.expiresAt,
+          isExpired: sql<boolean>`(${schema.concurrencyLeases.expiresAt} <= clock_timestamp())`,
         })
         .from(schema.concurrencyLeases)
         .where(
@@ -229,7 +527,8 @@ export class PostgresWorkspaceTx2Service {
             eq(schema.concurrencyLeases.leaseId, payload.leaseId),
             eq(schema.concurrencyLeases.operationId, payload.operationId)
           )
-        );
+        )
+        .for("update");
 
       if (leaseRows.length === 0) {
         return { kind: "rejected", code: "lease_authority_lost" };
@@ -240,12 +539,11 @@ export class PostgresWorkspaceTx2Service {
         return { kind: "rejected", code: "token_mismatch" };
       }
 
-      const now = this.#now();
-      if (lease.expiresAt.getTime() <= now.getTime()) {
+      if (lease.isExpired) {
         return { kind: "rejected", code: "lease_expired" };
       }
 
-      // 2. Atomic CAS update on analysis_operations
+      // 7. Single-write CAS update on analysis_operations.dispatch_consumed_at
       const updateRes = await tx
         .update(schema.analysisOperations)
         .set({
@@ -265,41 +563,140 @@ export class PostgresWorkspaceTx2Service {
           id: schema.analysisOperations.id,
         });
 
-      if (updateRes.length === 1) {
-        return { kind: "consumed" };
-      }
-
-      // 3. Differentiate why update affected 0 rows
-      const opRows = await tx
-        .select({
-          id: schema.analysisOperations.id,
-          subjectId: schema.analysisOperations.subjectId,
-          feature: schema.analysisOperations.feature,
-          status: schema.analysisOperations.status,
-          dispatchConsumedAt: schema.analysisOperations.dispatchConsumedAt,
-        })
-        .from(schema.analysisOperations)
-        .where(eq(schema.analysisOperations.id, payload.operationId));
-
-      if (opRows.length === 0) {
-        return { kind: "rejected", code: "not_found" };
-      }
-
-      const op = opRows[0]!;
-      if (op.subjectId !== payload.subjectId) {
-        return { kind: "rejected", code: "owner_mismatch" };
-      }
-      if (op.feature !== WORKSPACE_CONVERSATION_FEATURE) {
-        return { kind: "rejected", code: "feature_mismatch" };
-      }
-      if (op.dispatchConsumedAt !== null) {
+      if (updateRes.length !== 1) {
         return { kind: "rejected", code: "token_already_consumed" };
       }
-      if (op.status === "reserved") {
-        return { kind: "rejected", code: "authorization_not_granted" };
-      }
-      return { kind: "rejected", code: "already_finalized" };
+
+      return { kind: "consumed" };
     });
+  }
+
+  /**
+   * Terminal pre-dispatch cancellation executed within the same authoritative transaction.
+   * Irreversibly transitions the operation to 'released', releases the reserved quota in
+   * subject_quota_usage, and deletes the concurrency lease, permanently blocking token reuse.
+   *
+   * ATOMICITY GUARANTEES (EVII-04-PRIVACY-03-PHASE-A2.2-B1-FIX-ATOMICITY-01):
+   * 1. Operation CAS: Mutates status = 'released', user_quota_status = 'released',
+   *    platform_cost_status = 'none' ONLY IF status = 'provider_dispatch_started' AND dispatch_consumed_at IS NULL.
+   *    If 0 rows matched (concurrent cancellation or dispatch consumption), returns false immediately
+   *    to prevent duplicate quota release.
+   * 2. Quota decrement: Decrements reserved_units where reserved_units >= op.units.
+   *    Enforces EXACTLY 1 row updated with RETURNING. If 0 rows (missing aggregate or insufficient
+   *    units), throws WorkspaceTx2ExecutionError to force full transaction ROLLBACK.
+   * 3. Lease cleanup: Inspects concurrency_leases FOR UPDATE.
+   *    - If present: verifies subjectId and leaseId ownership (rolls back on mismatch), then deletes
+   *      with RETURNING asserting exactly 1 row deleted.
+   *    - If absent: LEASE_MISSING_BEHAVIOR: The lease was already purged/expired by a concurrent
+   *      sweeper. Operation release and quota decrement proceed to avoid leaving quota units orphaned.
+   */
+  async #cancelAuthorizationPreDispatch(
+    tx: WorkspaceCoordinatorTransaction,
+    payload: WorkspaceExecutionTokenPayload,
+    op: {
+      units: number;
+      quotaPeriodStart: Date;
+      quotaPeriodEnd: Date;
+    }
+  ): Promise<boolean> {
+    const cancelRes = await tx
+      .update(schema.analysisOperations)
+      .set({
+        status: "released",
+        userQuotaStatus: "released",
+        platformCostStatus: "none",
+        completedAt: sql`clock_timestamp()`,
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(schema.analysisOperations.id, payload.operationId),
+          eq(schema.analysisOperations.subjectId, payload.subjectId),
+          eq(schema.analysisOperations.feature, WORKSPACE_CONVERSATION_FEATURE),
+          eq(schema.analysisOperations.status, "provider_dispatch_started"),
+          isNull(schema.analysisOperations.dispatchConsumedAt)
+        )
+      )
+      .returning({ id: schema.analysisOperations.id });
+
+    if (cancelRes.length === 0) {
+      return false;
+    }
+
+    if (cancelRes.length !== 1) {
+      throw new WorkspaceTx2ExecutionError(
+        "Pre-dispatch cancellation failed: unexpected analysis_operations mutation cardinality"
+      );
+    }
+
+    // 2. Concurrency lease inspection and deletion under row lock (BEFORE quota modification to respect canonical lock hierarchy)
+    const leaseRows = await tx
+      .select({
+        leaseId: schema.concurrencyLeases.leaseId,
+        subjectId: schema.concurrencyLeases.subjectId,
+        operationId: schema.concurrencyLeases.operationId,
+        expiresAt: schema.concurrencyLeases.expiresAt,
+      })
+      .from(schema.concurrencyLeases)
+      .where(eq(schema.concurrencyLeases.operationId, payload.operationId))
+      .for("update");
+
+    if (leaseRows.length > 0) {
+      const lease = leaseRows[0]!;
+      if (
+        lease.subjectId !== payload.subjectId ||
+        lease.leaseId !== payload.leaseId
+      ) {
+        throw new WorkspaceTx2SecurityError(
+          "Pre-dispatch cancellation failed: concurrency lease ownership mismatch"
+        );
+      }
+
+      const delLeaseRes = await tx
+        .delete(schema.concurrencyLeases)
+        .where(
+          and(
+            eq(schema.concurrencyLeases.leaseId, payload.leaseId),
+            eq(schema.concurrencyLeases.operationId, payload.operationId),
+            eq(schema.concurrencyLeases.subjectId, payload.subjectId)
+          )
+        )
+        .returning({ leaseId: schema.concurrencyLeases.leaseId });
+
+      if (delLeaseRes.length !== 1) {
+        throw new WorkspaceTx2ExecutionError(
+          "Pre-dispatch cancellation failed: concurrency lease deletion mismatch"
+        );
+      }
+    }
+    // LEASE_MISSING_BEHAVIOR: Concurrency lease was already purged/expired by a concurrent
+    // sweeper. The operation was successfully marked 'released' and reserved quota units
+    // will be decremented below. Proceeding guarantees no orphaned units remain held.
+
+    // 3. Strict atomic quota update with cardinality check (AFTER lease to avoid deadlocks)
+    const quotaRes = await tx
+      .update(schema.subjectQuotaUsage)
+      .set({
+        reservedUnits: sql`${schema.subjectQuotaUsage.reservedUnits} - ${op.units}`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(schema.subjectQuotaUsage.subjectId, payload.subjectId),
+          eq(schema.subjectQuotaUsage.periodStart, op.quotaPeriodStart),
+          eq(schema.subjectQuotaUsage.periodEnd, op.quotaPeriodEnd),
+          gte(schema.subjectQuotaUsage.reservedUnits, op.units)
+        )
+      )
+      .returning({ subjectId: schema.subjectQuotaUsage.subjectId });
+
+    if (quotaRes.length !== 1) {
+      throw new WorkspaceTx2ExecutionError(
+        "Pre-dispatch cancellation failed: subject quota aggregate row missing or insufficient reserved units"
+      );
+    }
+
+    return true;
   }
 
   /**
@@ -340,10 +737,13 @@ export class PostgresWorkspaceTx2Service {
       };
     }
 
-    // Authoritative Durable PostgreSQL CAS Consumption
+    // Authoritative Durable PostgreSQL CAS Consumption & Lifecycle Barrier
     let consumptionResult: WorkspaceTx2ConsumptionResult;
     try {
-      consumptionResult = await this.#consumeAuthorization(payload);
+      consumptionResult = await this.#consumeAuthorization(
+        payload,
+        request.payload
+      );
     } catch {
       return {
         kind: "dispatch_rejected",

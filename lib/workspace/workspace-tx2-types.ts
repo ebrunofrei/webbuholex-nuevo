@@ -165,6 +165,9 @@ export interface WorkspaceTx2ConsumptionResult {
     | "feature_mismatch"
     | "authorization_not_granted"
     | "already_finalized"
+    | "conversation_not_found"
+    | "conversation_inactive"
+    | "message_unlinked"
     | undefined;
 }
 
@@ -216,6 +219,9 @@ export type WorkspaceTx2DispatchResult =
         | "not_found"
         | "owner_mismatch"
         | "feature_mismatch"
+        | "conversation_not_found"
+        | "conversation_inactive"
+        | "message_unlinked"
         | "reservation_expired"
         | "subject_concurrency_conflict"
         | "concurrency_capacity_exceeded"
