@@ -212,3 +212,22 @@ export interface DecryptedWorkspaceAssistantMessage {
 export type DecryptedWorkspaceMessage =
   | DecryptedWorkspaceUserMessage
   | DecryptedWorkspaceAssistantMessage;
+
+export const mutateWorkspaceConversationLifecycleSchema = z
+  .object({
+    action: z.enum(["archive", "request_deletion"]),
+  })
+  .strict();
+
+export type MutateWorkspaceConversationLifecycleInput = z.infer<
+  typeof mutateWorkspaceConversationLifecycleSchema
+>;
+
+export type MutateWorkspaceConversationLifecycleResult =
+  | { readonly kind: "success"; readonly conversation: WorkspaceConversationDetail }
+  | { readonly kind: "conversation_not_found" }
+  | {
+      readonly kind: "invalid_lifecycle_transition";
+      readonly currentStatus: WorkspaceLifecycleStatus;
+      readonly targetAction: MutateWorkspaceConversationLifecycleInput["action"];
+    };

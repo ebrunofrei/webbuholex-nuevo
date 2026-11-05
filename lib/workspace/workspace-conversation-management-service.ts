@@ -5,6 +5,7 @@ import {
   workspaceMessages,
   isWorkspaceLifecycleStatus,
   type WorkspaceConversationScopeContract,
+  type WorkspaceLifecycleStatus,
 } from "@/database/schema/workspace-private";
 import {
   withWorkspacePrivateRole,
@@ -27,6 +28,7 @@ import {
   type DecryptedWorkspaceMessage,
   type DecryptedWorkspaceUserMessage,
   type DecryptedWorkspaceAssistantMessage,
+  type MutateWorkspaceConversationLifecycleResult,
 } from "@/lib/schemas/workspace-conversation-management";
 
 export interface WorkspaceConversationManagementServiceConfig {
@@ -94,6 +96,16 @@ export interface WorkspaceConversationManagementService {
     | { readonly kind: "conversation_not_found" }
     | { readonly kind: "decryption_failed"; readonly reason: string }
   >;
+
+  archiveConversation(
+    subjectId: string,
+    conversationId: string
+  ): Promise<MutateWorkspaceConversationLifecycleResult>;
+
+  requestConversationDeletion(
+    subjectId: string,
+    conversationId: string
+  ): Promise<MutateWorkspaceConversationLifecycleResult>;
 
   getCurrentRoleDiagnostics?(): Promise<{
     readonly currentUser: string;
@@ -750,5 +762,209 @@ export class PostgresWorkspaceConversationManagementService
         sessionUser: String(row?.session_user ?? ""),
       };
     });
+  }
+
+  async archiveConversation(
+    subjectId: string,
+    conversationId: string
+  ): Promise<MutateWorkspaceConversationLifecycleResult> {
+    return this.#mutateConversationLifecycle(subjectId, conversationId, "archive");
+  }
+
+  async requestConversationDeletion(
+    subjectId: string,
+    conversationId: string
+  ): Promise<MutateWorkspaceConversationLifecycleResult> {
+    return this.#mutateConversationLifecycle(subjectId, conversationId, "request_deletion");
+  }
+
+  async #mutateConversationLifecycle(
+    subjectId: string,
+    conversationId: string,
+    action: "archive" | "request_deletion"
+  ): Promise<MutateWorkspaceConversationLifecycleResult> {
+    return await this.roleRunner(async (tx) => {
+      const convSnapshot = await tx
+        .select({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+        })
+        .from(workspaceConversations)
+        .where(
+          and(
+            eq(workspaceConversations.id, conversationId),
+            eq(workspaceConversations.subjectId, subjectId)
+          )
+        )
+        .limit(1);
+
+      const convLink = convSnapshot[0];
+      if (!convLink) {
+        return { kind: "conversation_not_found" };
+      }
+
+      if (convLink.scopeKind === "project") {
+        if (!convLink.projectId) {
+          throw new Error(
+            `Database invariant violation: project conversation ${convLink.id} has null project_id`
+          );
+        }
+
+        const projRows = await tx
+          .select({
+            id: workspaceProjects.id,
+            lifecycleStatus: workspaceProjects.lifecycleStatus,
+          })
+          .from(workspaceProjects)
+          .where(
+            and(
+              eq(workspaceProjects.id, convLink.projectId),
+              eq(workspaceProjects.subjectId, subjectId)
+            )
+          )
+          .for("update");
+
+        const parentProject = projRows[0];
+        if (!parentProject || parentProject.lifecycleStatus !== "active") {
+          return { kind: "conversation_not_found" };
+        }
+      }
+
+      const convRows = await tx
+        .select({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+          lastTurnSequence: workspaceConversations.lastTurnSequence,
+          lifecycleStatus: workspaceConversations.lifecycleStatus,
+          archivedAt: workspaceConversations.archivedAt,
+          deletionRequestedAt: workspaceConversations.deletionRequestedAt,
+          deletedAt: workspaceConversations.deletedAt,
+          createdAt: workspaceConversations.createdAt,
+          updatedAt: workspaceConversations.updatedAt,
+        })
+        .from(workspaceConversations)
+        .where(
+          and(
+            eq(workspaceConversations.id, conversationId),
+            eq(workspaceConversations.subjectId, subjectId)
+          )
+        )
+        .for("update");
+
+      const conv = convRows[0];
+      if (!conv) {
+        return { kind: "conversation_not_found" };
+      }
+
+      if (
+        conv.scopeKind !== convLink.scopeKind ||
+        conv.projectId !== convLink.projectId
+      ) {
+        return { kind: "conversation_not_found" };
+      }
+
+      if (conv.scopeKind === "general" && conv.projectId !== null) {
+        throw new Error(
+          `Database invariant violation: general conversation ${conv.id} has non-null project_id`
+        );
+      }
+
+      const currentStatus = isWorkspaceLifecycleStatus(conv.lifecycleStatus)
+        ? conv.lifecycleStatus
+        : "active";
+
+      if (currentStatus === "deleted") {
+        return { kind: "conversation_not_found" };
+      }
+
+      const targetStatus =
+        action === "archive" ? "archived" : "deletion_requested";
+
+      if (currentStatus === targetStatus) {
+        return {
+          kind: "success",
+          conversation: this.#formatConversationDetail(conv, currentStatus),
+        };
+      }
+
+      if (currentStatus === "deletion_requested" && action === "archive") {
+        return {
+          kind: "invalid_lifecycle_transition",
+          currentStatus,
+          targetAction: action,
+        };
+      }
+
+      const updatedRows = await tx
+        .update(workspaceConversations)
+        .set({
+          lifecycleStatus: targetStatus,
+          archivedAt:
+            action === "archive" ? sql`now()` : conv.archivedAt,
+          deletionRequestedAt:
+            action === "request_deletion" ? sql`now()` : null,
+          updatedAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(workspaceConversations.id, conversationId),
+            eq(workspaceConversations.subjectId, subjectId)
+          )
+        )
+        .returning({
+          id: workspaceConversations.id,
+          scopeKind: workspaceConversations.scopeKind,
+          projectId: workspaceConversations.projectId,
+          lastTurnSequence: workspaceConversations.lastTurnSequence,
+          lifecycleStatus: workspaceConversations.lifecycleStatus,
+          createdAt: workspaceConversations.createdAt,
+          updatedAt: workspaceConversations.updatedAt,
+        });
+
+      const updated = updatedRows[0];
+      if (!updated) {
+        throw new Error("Failed to update workspace conversation lifecycle status");
+      }
+
+      return {
+        kind: "success",
+        conversation: this.#formatConversationDetail(updated, targetStatus),
+      };
+    });
+  }
+
+  #formatConversationDetail(
+    row: {
+      id: string;
+      scopeKind: unknown;
+      projectId: string | null;
+      lastTurnSequence: number;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    lifecycleStatus: WorkspaceLifecycleStatus
+  ): WorkspaceConversationDetail {
+    if (row.scopeKind === "general") {
+      return {
+        id: row.id,
+        scopeKind: "general",
+        projectId: null,
+        lastTurnSequence: row.lastTurnSequence,
+        lifecycleStatus,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    }
+    return {
+      id: row.id,
+      scopeKind: "project",
+      projectId: row.projectId!,
+      lastTurnSequence: row.lastTurnSequence,
+      lifecycleStatus,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
   }
 }

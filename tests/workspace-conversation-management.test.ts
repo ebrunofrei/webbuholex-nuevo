@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { withAppliedWorkspaceConversationMigrations } from "./helpers/workspace-test-harness";
+import { PostgresWorkspaceProjectManagementService } from "@/lib/workspace/workspace-project-management-service";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
@@ -84,6 +86,117 @@ function makeJsonRequest(
     }
   }
   return new Request(url, init);
+}
+
+export interface ConcurrencySignal {
+  readonly wait: Promise<void>;
+  readonly resolve: () => void;
+  readonly reject: (reason: unknown) => void;
+  readonly isSettled: () => boolean;
+}
+
+export function createSignal(): ConcurrencySignal {
+  let res!: () => void;
+  let rej!: (reason: unknown) => void;
+  let settled = false;
+
+  const wait = new Promise<void>((r, j) => {
+    res = () => {
+      if (!settled) {
+        settled = true;
+        r();
+      }
+    };
+    rej = (reason: unknown) => {
+      if (!settled) {
+        settled = true;
+        j(reason);
+      }
+    };
+  });
+
+  return {
+    wait,
+    resolve: res,
+    reject: rej,
+    isSettled: () => settled,
+  };
+}
+
+export class ConcurrencyTestScope {
+  private readonly tasks: Promise<unknown>[] = [];
+  private readonly signals: ConcurrencySignal[] = [];
+
+  createSignal(): ConcurrencySignal {
+    const sig = createSignal();
+    this.signals.push(sig);
+    return sig;
+  }
+
+  trackTask<T>(task: Promise<T>): Promise<T> {
+    // Attach an immediate rejection observer to prevent unhandled rejection events in Node.js runtime
+    task.catch(() => {});
+    this.tasks.push(task);
+    return task;
+  }
+
+  releaseAllSignals(): void {
+    for (const sig of this.signals) {
+      if (!sig.isSettled()) {
+        sig.resolve();
+      }
+    }
+  }
+
+  async runWithCleanup<T>(fn: () => Promise<T>): Promise<T> {
+    let primaryError: unknown = null;
+    let hasPrimaryError = false;
+
+    try {
+      return await fn();
+    } catch (err) {
+      primaryError = err;
+      hasPrimaryError = true;
+      throw err;
+    } finally {
+      // 1. Release any unreleased signals to avoid deadlock or indefinite wait on blocker tasks
+      this.releaseAllSignals();
+
+      // 2. Await all tracked tasks to guarantee no dangling background executions
+      const results = await Promise.allSettled(this.tasks);
+
+      // 3. Inspect task settlement results for secondary/unobserved errors
+      const backgroundErrors: unknown[] = [];
+      for (const res of results) {
+        if (res.status === "rejected") {
+          if (!hasPrimaryError || res.reason !== primaryError) {
+            backgroundErrors.push(res.reason);
+          }
+        }
+      }
+
+      if (hasPrimaryError) {
+        if (backgroundErrors.length > 0) {
+          const secondaryMsg = backgroundErrors
+            .map((e) => (e instanceof Error ? e.message : String(e)))
+            .join("; ");
+          const combined = new AggregateError(
+            [primaryError, ...backgroundErrors],
+            `${primaryError instanceof Error ? primaryError.message : String(primaryError)} (Background errors during cleanup: ${secondaryMsg})`
+          );
+          throw combined;
+        }
+      } else if (backgroundErrors.length > 0) {
+        if (backgroundErrors.length === 1) {
+          throw backgroundErrors[0];
+        }
+        throw new AggregateError(
+          backgroundErrors,
+          "Multiple concurrency tasks failed during execution"
+        );
+      }
+    }
+  }
 }
 
 export const httpConversationGeneralSchema = z
@@ -370,6 +483,12 @@ const defaultMockService: WorkspaceConversationManagementService = {
   async listMessages() {
     return { kind: "conversation_not_found" };
   },
+  async archiveConversation() {
+    return { kind: "conversation_not_found" };
+  },
+  async requestConversationDeletion() {
+    return { kind: "conversation_not_found" };
+  },
 };
 
 const defaultMockDeps = {
@@ -625,6 +744,12 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
           return { kind: "conversation_not_found" };
         },
         async listMessages() {
+          return { kind: "conversation_not_found" };
+        },
+        async archiveConversation() {
+          return { kind: "conversation_not_found" };
+        },
+        async requestConversationDeletion() {
           return { kind: "conversation_not_found" };
         },
       };
@@ -1545,6 +1670,240 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
           direction: "asc",
         })
       ).toEqual({ kind: "conversation_not_found" });
+    });
+  });
+
+  // =========================================================================
+  // ID. RESILIENCIA CONCURRENTE Y GESTIÓN SEGURA DE PROMESAS (EVII-04-PRIVACY-03-PHASE-A2.3-S1-P2-C2)
+  // =========================================================================
+  describe("ID. Resiliencia Concurrente y Gestión Segura de Promesas (C2-01 / C2-02)", () => {
+    it("1. Fallo de adquisición del lock: propaga inmediatamente el error y drena tareas sin colgar el test", async () => {
+      const scope = new ConcurrencyTestScope();
+      const lockAcquired = scope.createSignal();
+      const releaseLock = scope.createSignal();
+      let taskCompleted = false;
+
+      const simulatedLockError = new Error("Simulated lock acquisition failure (e.g. 42501)");
+
+      const testRun = scope.runWithCleanup(async () => {
+        scope.trackTask(
+          (async () => {
+            try {
+              throw simulatedLockError;
+            } catch (err) {
+              lockAcquired.reject(err);
+              throw err;
+            } finally {
+              taskCompleted = true;
+            }
+          })()
+        );
+
+        await lockAcquired.wait;
+        await releaseLock.wait;
+      });
+
+      await expect(testRun).rejects.toThrow("Simulated lock acquisition failure (e.g. 42501)");
+      expect(taskCompleted).toBe(true);
+    });
+
+    it("2. Fallo de una aserción después de adquirir el lock: libera señales en finally y preserva la AssertionError", async () => {
+      const scope = new ConcurrencyTestScope();
+      const lockAcquired = scope.createSignal();
+      const releaseLock = scope.createSignal();
+      let blockerReleased = false;
+
+      const testRun = scope.runWithCleanup(async () => {
+        scope.trackTask(
+          (async () => {
+            lockAcquired.resolve();
+            await releaseLock.wait;
+            blockerReleased = true;
+          })()
+        );
+
+        await lockAcquired.wait;
+        expect("valor_actual").toBe("valor_esperado_distinto");
+      });
+
+      await expect(testRun).rejects.toThrow();
+      expect(blockerReleased).toBe(true);
+    });
+
+    it("3. Rechazo de la transacción auxiliar: observa el rechazo y previene unhandled rejection", async () => {
+      const scope = new ConcurrencyTestScope();
+      const lockAcquired = scope.createSignal();
+      const releaseLock = scope.createSignal();
+      let cleanupFinished = false;
+
+      const auxError = new Error("Auxiliary connection terminated abruptly");
+
+      const testRun = scope.runWithCleanup(async () => {
+        scope.trackTask(
+          (async () => {
+            lockAcquired.resolve();
+            await releaseLock.wait;
+            cleanupFinished = true;
+            throw auxError;
+          })()
+        );
+
+        await lockAcquired.wait;
+        releaseLock.resolve();
+      });
+
+      await expect(testRun).rejects.toThrow("Auxiliary connection terminated abruptly");
+      expect(cleanupFinished).toBe(true);
+    });
+
+    it("4. Fallo de la mutación concurrente: captura y propaga el error sin dejar tareas auxiliares pendientes", async () => {
+      const scope = new ConcurrencyTestScope();
+      const lockAcquired = scope.createSignal();
+      const releaseLock = scope.createSignal();
+      let holderUnblocked = false;
+
+      const mutateError = new Error("Concurrent mutation failed with DB constraint");
+
+      const testRun = scope.runWithCleanup(async () => {
+        scope.trackTask(
+          (async () => {
+            lockAcquired.resolve();
+            await releaseLock.wait;
+            holderUnblocked = true;
+          })()
+        );
+
+        await lockAcquired.wait;
+
+        scope.trackTask(
+          (async () => {
+            throw mutateError;
+          })()
+        );
+
+        throw mutateError;
+      });
+
+      await expect(testRun).rejects.toThrow("Concurrent mutation failed with DB constraint");
+      expect(holderUnblocked).toBe(true);
+    });
+
+    it("5. Finalización y recolección de tareas iniciadas ante múltiples fallos: preserva causas primarias y secundarias", async () => {
+      const scope = new ConcurrencyTestScope();
+      const task1Finished = { val: false };
+      const task2Finished = { val: false };
+
+      const primary = new Error("Primary assertion failed");
+      const secondary = new Error("Secondary background cleanup error");
+
+      const testRun = scope.runWithCleanup(async () => {
+        scope.trackTask(
+          (async () => {
+            try {
+              throw secondary;
+            } finally {
+              task1Finished.val = true;
+            }
+          })()
+        );
+
+        scope.trackTask(
+          (async () => {
+            task2Finished.val = true;
+          })()
+        );
+
+        throw primary;
+      });
+
+      let caughtError: unknown = null;
+      try {
+        await testRun;
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(AggregateError);
+      const agg = caughtError as AggregateError;
+      expect(agg.errors).toContain(primary);
+      expect(agg.errors).toContain(secondary);
+      expect(task1Finished.val).toBe(true);
+      expect(task2Finished.val).toBe(true);
+    });
+
+    it("6. Rechazo de begin() antes de invocar callback: propaga el error a la señal de adquisición, desbloquea await y ejecuta finally sin tareas pendientes", async () => {
+      const scope = new ConcurrencyTestScope();
+      // 1. Creación de una señal de adquisición y de liberación
+      const lockAcquiredSig = scope.createSignal();
+      const releaseLockSig = scope.createSignal();
+
+      let callbackInvoked = false;
+      let finallyExecuted = false;
+      const beginRejectionError = new Error(
+        "Connection pool error before transaction callback invocation"
+      );
+
+      // Simulación del contrato de runnerSql.begin() cuando rechaza antes de invocar el callback
+      const mockRunnerSql = {
+        begin: async <T>(
+          ..._args: [(tx: unknown) => Promise<T>] | unknown[]
+        ): Promise<T> => {
+          void _args;
+          throw beginRejectionError;
+        },
+      };
+
+      const testRun = scope.runWithCleanup(async () => {
+        try {
+          // 2. Registro de la promesa que representa begin()
+          // 3. Rechazo de begin() antes de invocar cualquier callback
+          const holderPromise = scope.trackTask(
+            mockRunnerSql.begin(async () => {
+              callbackInvoked = true;
+              try {
+                lockAcquiredSig.resolve();
+              } catch (err) {
+                lockAcquiredSig.reject(err);
+                throw err;
+              }
+              await releaseLockSig.wait;
+            })
+          );
+
+          // 4. Propagación del rechazo hacia la señal
+          holderPromise.catch((err) => {
+            lockAcquiredSig.reject(err);
+          });
+
+          // 5. Salida del await pendiente
+          await lockAcquiredSig.wait;
+
+          // Flujo posterior que no debe ejecutarse al haber fallado la adquisición
+          await releaseLockSig.wait;
+          await holderPromise;
+        } finally {
+          // 6. Ejecución del bloque finally
+          finallyExecuted = true;
+        }
+      });
+
+      // 9. Preservación del error primario
+      let caughtError: unknown = null;
+      try {
+        await testRun;
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBe(beginRejectionError);
+      // 3. Callback no fue invocado
+      expect(callbackInvoked).toBe(false);
+      // 6. Finally ejecutado
+      expect(finallyExecuted).toBe(true);
+      // 7. Liberación de señales de limpieza
+      expect(releaseLockSig.isSettled()).toBe(true);
+      // 8 & 10. Recolección de tareas y ausencia de tareas pendientes
+      expect(lockAcquiredSig.isSettled()).toBe(true);
     });
   });
 
@@ -2533,6 +2892,566 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
           await runnerSql.end({ timeout: 1 });
           await adminReserved.end({ timeout: 1 });
         }
+      }
+    );
+
+    it.skipIf(!isTestDbConfigured)(
+      "ejecuta pruebas físicas C-01 a C-12 y concurrencia de ciclo de vida de conversaciones sobre PostgreSQL 17",
+      async () => {
+        await withAppliedWorkspaceConversationMigrations(
+          async (adminReserved, runnerSql) => {
+            const physSubA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            const physSubB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+            await adminReserved`
+              INSERT INTO hermes_control.subject_identities (id, provider, provider_subject_id)
+              VALUES
+                (${physSubA}, 'auth0', 'auth0|user_phys_a'),
+                (${physSubB}, 'auth0', 'auth0|user_phys_b')
+            `;
+
+            const runnerDb = drizzle(runnerSql, { schema });
+            const testKey = Buffer.alloc(32, 7);
+            const testKeyVersion = "key_v1";
+
+            const convService = new PostgresWorkspaceConversationManagementService({
+              db: runnerDb,
+              config: {
+                encryptionKey: testKey,
+                encryptionKeyVersion: testKeyVersion,
+              },
+            });
+            const projectService = new PostgresWorkspaceProjectManagementService({
+              db: runnerDb,
+            });
+
+            interface ConversationRow {
+              readonly id: string;
+              readonly subject_id: string;
+              readonly scope_kind: string;
+              readonly project_id: string | null;
+              readonly lifecycle_status: string;
+              readonly archived_at: Date | null;
+              readonly deletion_requested_at: Date | null;
+              readonly deleted_at: Date | null;
+              readonly updated_at: Date;
+            }
+
+            interface MessageRow {
+              readonly id: string;
+              readonly conversation_id: string;
+              readonly lifecycle_status: string;
+              readonly updated_at: Date;
+            }
+
+            // C-01: active -> archived en conversación general
+            const c01Create = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            expect(c01Create.kind).toBe("success");
+            if (c01Create.kind !== "success") throw new Error("Expected C-01 create to succeed");
+            const c01Id = c01Create.conversation.id;
+
+            const c01ArchiveRes = await convService.archiveConversation(physSubA, c01Id);
+            expect(c01ArchiveRes.kind).toBe("success");
+            if (c01ArchiveRes.kind !== "success") throw new Error("Expected C-01 archive to succeed");
+            expect(c01ArchiveRes.conversation.lifecycleStatus).toBe("archived");
+
+            const [c01Row] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c01Id}
+            `;
+            expect(c01Row?.lifecycle_status).toBe("archived");
+            expect(c01Row?.archived_at).not.toBeNull();
+            expect(c01Row?.deletion_requested_at).toBeNull();
+            expect(c01Row?.deleted_at).toBeNull();
+
+            // C-02: active -> deletion_requested en conversación general
+            const c02Create = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            expect(c02Create.kind).toBe("success");
+            if (c02Create.kind !== "success") throw new Error("Expected C-02 create to succeed");
+            const c02Id = c02Create.conversation.id;
+
+            const c02DelRes = await convService.requestConversationDeletion(physSubA, c02Id);
+            expect(c02DelRes.kind).toBe("success");
+            if (c02DelRes.kind !== "success") throw new Error("Expected C-02 request deletion to succeed");
+            expect(c02DelRes.conversation.lifecycleStatus).toBe("deletion_requested");
+
+            const [c02Row] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c02Id}
+            `;
+            expect(c02Row?.lifecycle_status).toBe("deletion_requested");
+            expect(c02Row?.deletion_requested_at).not.toBeNull();
+            expect(c02Row?.archived_at).toBeNull();
+            expect(c02Row?.deleted_at).toBeNull();
+
+            // C-03: archived -> deletion_requested
+            const c03Create = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            expect(c03Create.kind).toBe("success");
+            if (c03Create.kind !== "success") throw new Error("Expected C-03 create to succeed");
+            const c03Id = c03Create.conversation.id;
+
+            await convService.archiveConversation(physSubA, c03Id);
+            const [c03RowArchived] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c03Id}
+            `;
+            const originalConvArchivedAt = c03RowArchived?.archived_at?.toISOString();
+
+            const c03DelRes = await convService.requestConversationDeletion(physSubA, c03Id);
+            expect(c03DelRes.kind).toBe("success");
+            if (c03DelRes.kind !== "success") throw new Error("Expected C-03 request deletion to succeed");
+            expect(c03DelRes.conversation.lifecycleStatus).toBe("deletion_requested");
+
+            const [c03RowAfter] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c03Id}
+            `;
+            expect(c03RowAfter?.lifecycle_status).toBe("deletion_requested");
+            expect(c03RowAfter?.archived_at?.toISOString()).toBe(originalConvArchivedAt);
+            expect(c03RowAfter?.deletion_requested_at).not.toBeNull();
+
+            // C-04: archive y request_deletion repetidos sin modificar timestamps
+            const [c04RowBefore] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c01Id}
+            `;
+            const c04ArchivedAtBefore = c04RowBefore?.archived_at?.toISOString();
+            const c04UpdatedAtBefore = c04RowBefore?.updated_at?.toISOString();
+
+            const c04IdempotentRes = await convService.archiveConversation(physSubA, c01Id);
+            expect(c04IdempotentRes.kind).toBe("success");
+
+            const [c04RowAfter] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c01Id}
+            `;
+            expect(c04RowAfter?.archived_at?.toISOString()).toBe(c04ArchivedAtBefore);
+            expect(c04RowAfter?.updated_at?.toISOString()).toBe(c04UpdatedAtBefore);
+
+            // C-05: transiciones prohibidas
+            const c05InvalidRes = await convService.archiveConversation(physSubA, c02Id);
+            expect(c05InvalidRes.kind).toBe("invalid_lifecycle_transition");
+
+            // deleted conversation
+            const c05DeletedCreate = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            if (c05DeletedCreate.kind !== "success") throw new Error("Failed create");
+            const c05DeletedId = c05DeletedCreate.conversation.id;
+
+            await adminReserved`
+              UPDATE workspace_private.conversations
+              SET lifecycle_status = 'deleted', deleted_at = now()
+              WHERE id = ${c05DeletedId}
+            `;
+
+            const c05DeletedArchive = await convService.archiveConversation(physSubA, c05DeletedId);
+            expect(c05DeletedArchive.kind).toBe("conversation_not_found");
+
+            const c05DeletedDel = await convService.requestConversationDeletion(physSubA, c05DeletedId);
+            expect(c05DeletedDel.kind).toBe("conversation_not_found");
+
+            // C-06: acceso de sujeto ajeno
+            const c06AlienArchive = await convService.archiveConversation(physSubB, c01Id);
+            expect(c06AlienArchive.kind).toBe("conversation_not_found");
+
+            const c06AlienDel = await convService.requestConversationDeletion(physSubB, c01Id);
+            expect(c06AlienDel.kind).toBe("conversation_not_found");
+
+            // C-07: conversación vinculada a proyecto activo
+            const pActiveCreate = await projectService.createProject(physSubA, {
+              name: "Active Parent Project",
+            });
+            if (pActiveCreate.kind !== "success") throw new Error("Failed project create");
+            const pActiveId = pActiveCreate.project.id;
+
+            const c07Create = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pActiveId,
+            });
+            if (c07Create.kind !== "success") throw new Error("Failed child conv create");
+            const c07Id = c07Create.conversation.id;
+
+            const c07ArchiveRes = await convService.archiveConversation(physSubA, c07Id);
+            expect(c07ArchiveRes.kind).toBe("success");
+            if (c07ArchiveRes.kind !== "success") throw new Error("Expected C-07 archive to succeed");
+            expect(c07ArchiveRes.conversation.lifecycleStatus).toBe("archived");
+
+            // C-08: conversación vinculada a proyecto archived
+            const pArchivedCreate = await projectService.createProject(physSubA, {
+              name: "Project to be Archived",
+            });
+            if (pArchivedCreate.kind !== "success") throw new Error("Failed project create");
+            const pArchivedId = pArchivedCreate.project.id;
+
+            const c08Create = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pArchivedId,
+            });
+            if (c08Create.kind !== "success") throw new Error("Failed child conv create");
+            const c08Id = c08Create.conversation.id;
+
+            // Archive parent project
+            await projectService.archiveProject(physSubA, pArchivedId);
+
+            const c08ArchiveAttempt = await convService.archiveConversation(physSubA, c08Id);
+            expect(c08ArchiveAttempt.kind).toBe("conversation_not_found");
+
+            const c08DelAttempt = await convService.requestConversationDeletion(physSubA, c08Id);
+            expect(c08DelAttempt.kind).toBe("conversation_not_found");
+
+            // C-09: conversación vinculada a proyecto deletion_requested
+            const pDelReqCreate = await projectService.createProject(physSubA, {
+              name: "Project to be Deletion Requested",
+            });
+            if (pDelReqCreate.kind !== "success") throw new Error("Failed project create");
+            const pDelReqId = pDelReqCreate.project.id;
+
+            const c09Create = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pDelReqId,
+            });
+            if (c09Create.kind !== "success") throw new Error("Failed child conv create");
+            const c09Id = c09Create.conversation.id;
+
+            await projectService.requestProjectDeletion(physSubA, pDelReqId);
+
+            const c09ArchiveAttempt = await convService.archiveConversation(physSubA, c09Id);
+            expect(c09ArchiveAttempt.kind).toBe("conversation_not_found");
+
+            // C-10: proyecto padre inactivo bloquea mutación sin alterar fila
+            const [c08RowAfter] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c08Id}
+            `;
+            expect(c08RowAfter?.lifecycle_status).toBe("active");
+            expect(c08RowAfter?.archived_at).toBeNull();
+
+            // C-11: conservación de estados individuales de conversaciones hijas cuando se modifica el proyecto
+            const p11Create = await projectService.createProject(physSubA, {
+              name: "P11 Project",
+            });
+            if (p11Create.kind !== "success") throw new Error("Failed create");
+            const p11Id = p11Create.project.id;
+
+            const c11ActiveCreate = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: p11Id,
+            });
+            if (c11ActiveCreate.kind !== "success") throw new Error("Failed create");
+            const c11ActiveId = c11ActiveCreate.conversation.id;
+
+            const c11ArchivedCreate = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: p11Id,
+            });
+            if (c11ArchivedCreate.kind !== "success") throw new Error("Failed create");
+            const c11ArchivedId = c11ArchivedCreate.conversation.id;
+            await convService.archiveConversation(physSubA, c11ArchivedId);
+
+            const [c11ActRowBefore] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c11ActiveId}
+            `;
+            const [c11ArcRowBefore] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c11ArchivedId}
+            `;
+
+            // Mutate parent project
+            await projectService.archiveProject(physSubA, p11Id);
+
+            const [c11ActRowAfter] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c11ActiveId}
+            `;
+            const [c11ArcRowAfter] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, subject_id, scope_kind, project_id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${c11ArchivedId}
+            `;
+
+            expect(c11ActRowAfter?.lifecycle_status).toBe("active");
+            expect(c11ActRowAfter?.updated_at?.toISOString()).toBe(c11ActRowBefore?.updated_at?.toISOString());
+            expect(c11ArcRowAfter?.lifecycle_status).toBe("archived");
+            expect(c11ArcRowAfter?.updated_at?.toISOString()).toBe(c11ArcRowBefore?.updated_at?.toISOString());
+
+            // C-12: ausencia de modificaciones en mensajes y recursos ajenos
+            const c12Create = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            if (c12Create.kind !== "success") throw new Error("Failed create");
+            const c12Id = c12Create.conversation.id;
+
+            const encryptedPayload = encryptWorkspaceMessagePayload({
+              plaintext: "Mensaje confidencial de prueba",
+              key: testKey,
+              keyVersion: testKeyVersion,
+              aad: {
+                subjectId: physSubA,
+                conversationId: c12Id,
+                turnSequence: 1,
+                messageRole: "user",
+              },
+            });
+
+            const msgId = "44444444-4444-4444-8444-444444444444";
+            await adminReserved`
+              INSERT INTO workspace_private.messages (
+                id, subject_id, conversation_id, turn_sequence, message_role,
+                lifecycle_status, key_version, algorithm, nonce, ciphertext, auth_tag,
+                created_at, updated_at
+              ) VALUES (
+                ${msgId}, ${physSubA}, ${c12Id}, 1, 'user',
+                'active', ${testKeyVersion}, 'aes-256-gcm',
+                ${encryptedPayload.nonce}, ${encryptedPayload.ciphertext}, ${encryptedPayload.authTag},
+                now(), now()
+              )
+            `;
+
+            const [msgBefore] = await adminReserved<readonly MessageRow[]>`
+              SELECT id, conversation_id, lifecycle_status, updated_at
+              FROM workspace_private.messages WHERE id = ${msgId}
+            `;
+
+            await convService.archiveConversation(physSubA, c12Id);
+            await convService.requestConversationDeletion(physSubA, c12Id);
+
+            const [msgAfter] = await adminReserved<readonly MessageRow[]>`
+              SELECT id, conversation_id, lifecycle_status, updated_at
+              FROM workspace_private.messages WHERE id = ${msgId}
+            `;
+
+            expect(msgAfter?.lifecycle_status).toBe("active");
+            expect(msgAfter?.updated_at?.toISOString()).toBe(msgBefore?.updated_at?.toISOString());
+
+            // CONCURRENCIA REAL:
+            // Scenario 1: Dos solicitudes de archive concurrentes sobre la misma conversación
+            const cConc1 = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            if (cConc1.kind !== "success") throw new Error("Failed create");
+            const cConc1Id = cConc1.conversation.id;
+
+            const scope1 = new ConcurrencyTestScope();
+            await scope1.runWithCleanup(async () => {
+              const [conc1Res1, conc1Res2] = await Promise.all([
+                scope1.trackTask(convService.archiveConversation(physSubA, cConc1Id)),
+                scope1.trackTask(convService.archiveConversation(physSubA, cConc1Id)),
+              ]);
+              expect(conc1Res1.kind).toBe("success");
+              expect(conc1Res2.kind).toBe("success");
+            });
+
+            // Scenario 2: Archive concurrente con request_deletion sobre la misma conversación
+            const cConc2 = await convService.createConversation(physSubA, {
+              scopeKind: "general",
+              projectId: null,
+            });
+            if (cConc2.kind !== "success") throw new Error("Failed create");
+            const cConc2Id = cConc2.conversation.id;
+
+            const scope2 = new ConcurrencyTestScope();
+            await scope2.runWithCleanup(async () => {
+              const [conc2Archive, conc2Del] = await Promise.all([
+                scope2.trackTask(convService.archiveConversation(physSubA, cConc2Id)),
+                scope2.trackTask(convService.requestConversationDeletion(physSubA, cConc2Id)),
+              ]);
+              expect(conc2Del.kind).toBe("success");
+              if (conc2Archive.kind !== "success") {
+                expect(conc2Archive.kind).toBe("invalid_lifecycle_transition");
+              }
+            });
+
+            // Scenario 3: Mutación de conversación mientras otra transacción mantiene bloqueado su proyecto padre
+            const pConc3 = await projectService.createProject(physSubA, {
+              name: "P Conc 3",
+            });
+            if (pConc3.kind !== "success") throw new Error("Failed create");
+            const pConc3Id = pConc3.project.id;
+
+            const cConc3 = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pConc3Id,
+            });
+            if (cConc3.kind !== "success") throw new Error("Failed create");
+            const cConc3Id = cConc3.conversation.id;
+
+            const scope3 = new ConcurrencyTestScope();
+            await scope3.runWithCleanup(async () => {
+              const lockAcquiredSig = scope3.createSignal();
+              const releaseLockSig = scope3.createSignal();
+
+              const holderPromise = scope3.trackTask(
+                runnerSql.begin(async (tx) => {
+                  try {
+                    await tx`SET LOCAL ROLE workspace_private_runtime`;
+                    await tx`SELECT id FROM workspace_private.projects WHERE id = ${pConc3Id} FOR UPDATE`;
+                    lockAcquiredSig.resolve();
+                  } catch (err) {
+                    lockAcquiredSig.reject(err);
+                    throw err;
+                  }
+                  await releaseLockSig.wait;
+                })
+              );
+              holderPromise.catch((err) => {
+                lockAcquiredSig.reject(err);
+              });
+
+              await lockAcquiredSig.wait;
+
+              let convMutateStarted = false;
+              let convMutateFinished = false;
+
+              const convArchivePromise = scope3.trackTask(
+                (async () => {
+                  convMutateStarted = true;
+                  const res = await convService.archiveConversation(physSubA, cConc3Id);
+                  convMutateFinished = true;
+                  return res;
+                })()
+              );
+
+              // Allow event loop ticks to confirm the conversation mutation is waiting
+              await new Promise((resolve) => setTimeout(resolve, 50));
+              expect(convMutateStarted).toBe(true);
+              expect(convMutateFinished).toBe(false);
+
+              // Release project lock
+              releaseLockSig.resolve();
+              await holderPromise;
+
+              const conc3Res = await convArchivePromise;
+              expect(convMutateFinished).toBe(true);
+              expect(conc3Res.kind).toBe("success");
+            });
+
+            // Scenario 4: Mutación de proyecto mientras otra transacción mantiene bloqueada una conversación hija
+            const pConc4 = await projectService.createProject(physSubA, {
+              name: "P Conc 4",
+            });
+            if (pConc4.kind !== "success") throw new Error("Failed create");
+            const pConc4Id = pConc4.project.id;
+
+            const cConc4 = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pConc4Id,
+            });
+            if (cConc4.kind !== "success") throw new Error("Failed create");
+            const cConc4Id = cConc4.conversation.id;
+
+            const scope4 = new ConcurrencyTestScope();
+            await scope4.runWithCleanup(async () => {
+              const convLockAcquiredSig = scope4.createSignal();
+              const releaseConvLockSig = scope4.createSignal();
+
+              const convHolderPromise = scope4.trackTask(
+                runnerSql.begin(async (tx) => {
+                  try {
+                    await tx`SET LOCAL ROLE workspace_private_runtime`;
+                    await tx`SELECT id FROM workspace_private.conversations WHERE id = ${cConc4Id} FOR UPDATE`;
+                    convLockAcquiredSig.resolve();
+                  } catch (err) {
+                    convLockAcquiredSig.reject(err);
+                    throw err;
+                  }
+                  await releaseConvLockSig.wait;
+                })
+              );
+              convHolderPromise.catch((err) => {
+                convLockAcquiredSig.reject(err);
+              });
+
+              await convLockAcquiredSig.wait;
+
+              // Project mutation does NOT lock conversation, so it succeeds immediately without waiting
+              const pConc4Res = await projectService.archiveProject(physSubA, pConc4Id);
+              expect(pConc4Res.kind).toBe("success");
+
+              releaseConvLockSig.resolve();
+              await convHolderPromise;
+            });
+
+            // Scenario 5: Simulación TX1 (lock conversation, read project) concurrente con mutación de proyecto
+            const pConc5 = await projectService.createProject(physSubA, {
+              name: "P Conc 5",
+            });
+            if (pConc5.kind !== "success") throw new Error("Failed create");
+            const pConc5Id = pConc5.project.id;
+
+            const cConc5 = await convService.createConversation(physSubA, {
+              scopeKind: "project",
+              projectId: pConc5Id,
+            });
+            if (cConc5.kind !== "success") throw new Error("Failed create");
+            const cConc5Id = cConc5.conversation.id;
+
+            const scope5 = new ConcurrencyTestScope();
+            await scope5.runWithCleanup(async () => {
+              const tx1LockAcquired = scope5.createSignal();
+              const tx1Release = scope5.createSignal();
+
+              const tx1SimulationPromise = scope5.trackTask(
+                runnerSql.begin(async (tx) => {
+                  try {
+                    await tx`SET LOCAL ROLE workspace_private_runtime`;
+                    // TX1 locks conversation FOR UPDATE, reads project
+                    await tx`SELECT id FROM workspace_private.conversations WHERE id = ${cConc5Id} FOR UPDATE`;
+                    await tx`SELECT lifecycle_status FROM workspace_private.projects WHERE id = ${pConc5Id}`;
+                    tx1LockAcquired.resolve();
+                  } catch (err) {
+                    tx1LockAcquired.reject(err);
+                    throw err;
+                  }
+                  await tx1Release.wait;
+                })
+              );
+              tx1SimulationPromise.catch((err) => {
+                tx1LockAcquired.reject(err);
+              });
+
+              await tx1LockAcquired.wait;
+
+              // Concurrent project mutation acquires project FOR UPDATE
+              const pConc5Res = await projectService.archiveProject(physSubA, pConc5Id);
+              expect(pConc5Res.kind).toBe("success");
+
+              tx1Release.resolve();
+              await tx1SimulationPromise;
+            });
+          },
+          {
+            migrationFiles: [
+              "0010_optimal_doctor_strange.sql",
+              "0041_hermes_control_schema.sql",
+              "0042_hermes_control_lease_lock_privilege.sql",
+              "0043_supabase_auth_provider_support.sql",
+              "0044_operator_authorization_runtime.sql",
+              "0045_workspace_private_foundation.sql",
+              "0046_workspace_private_messages.sql",
+              "0047_workspace_messages_operation_binding.sql",
+              "0048_workspace_cross_schema_coordinator.sql",
+              "0049_workspace_conversational_operations.sql",
+              "0050_provider_daily_usage_workspace_conversation.sql",
+              "0051_analysis_operations_dispatch_consumption.sql",
+              "0052_workspace_coordinator_lease_finalization.sql",
+              "0053_workspace_project_metadata.sql",
+              "0054_workspace_lifecycle_states.sql",
+              "0055_analysis_operations_resolution_mode.sql",
+            ],
+          }
+        );
       }
     );
   });

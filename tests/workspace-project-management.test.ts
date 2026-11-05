@@ -14,6 +14,7 @@ import {
   createWorkspaceProjectDetailHandler,
 } from "@/lib/workspace/workspace-project-management-http-handler";
 import {
+  PostgresWorkspaceProjectManagementService,
   type WorkspaceProjectManagementService,
 } from "@/lib/workspace/workspace-project-management-service";
 import {
@@ -138,6 +139,12 @@ const defaultMockService: WorkspaceProjectManagementService = {
     return { kind: "project_not_found" };
   },
   async updateProject() {
+    return { kind: "project_not_found" };
+  },
+  async archiveProject() {
+    return { kind: "project_not_found" };
+  },
+  async requestProjectDeletion() {
     return { kind: "project_not_found" };
   },
 };
@@ -808,6 +815,309 @@ describe("EVII-01B.3H: Gestión Autenticada de Proyectos Hermes", () => {
             SELECT count(*) as count FROM hermes_control.provider_daily_usage
           `;
           expect(Number(providerUsage[0]?.count)).toBe(0);
+          }
+        );
+      }
+    );
+
+    it.skipIf(!isTestDbConfigured)(
+      "ejecuta pruebas físicas P-01 a P-10 y concurrencia de ciclo de vida de proyectos sobre PostgreSQL 17",
+      async () => {
+        await withAppliedWorkspaceProjectMigrations(
+          async (adminReserved, runnerSql) => {
+            const physSubA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            const physSubB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+            await adminReserved`
+              INSERT INTO hermes_control.subject_identities (id, provider, provider_subject_id)
+              VALUES
+                (${physSubA}, 'auth0', 'auth0|user_phys_a'),
+                (${physSubB}, 'auth0', 'auth0|user_phys_b')
+            `;
+
+            const runnerDb = drizzle(runnerSql, { schema });
+            const projectService = new PostgresWorkspaceProjectManagementService({
+              db: runnerDb,
+            });
+
+            interface ProjectRow {
+              readonly id: string;
+              readonly lifecycle_status: string;
+              readonly archived_at: Date | null;
+              readonly deletion_requested_at: Date | null;
+              readonly deleted_at: Date | null;
+              readonly updated_at: Date;
+            }
+
+            interface ConversationRow {
+              readonly id: string;
+              readonly lifecycle_status: string;
+              readonly archived_at: Date | null;
+              readonly deletion_requested_at: Date | null;
+              readonly deleted_at: Date | null;
+              readonly updated_at: Date;
+            }
+
+            // P-01: active -> archived
+            const p01Create = await projectService.createProject(physSubA, {
+              name: "P01 Active to Archived",
+            });
+            expect(p01Create.kind).toBe("success");
+            const p01Id = p01Create.project.id;
+
+            const p01ArchiveRes = await projectService.archiveProject(physSubA, p01Id);
+            expect(p01ArchiveRes.kind).toBe("success");
+            if (p01ArchiveRes.kind !== "success") throw new Error("Expected P-01 archive to succeed");
+            expect(p01ArchiveRes.project.lifecycleStatus).toBe("archived");
+
+            const [p01Row] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p01Id}
+            `;
+            expect(p01Row?.lifecycle_status).toBe("archived");
+            expect(p01Row?.archived_at).not.toBeNull();
+            expect(p01Row?.deletion_requested_at).toBeNull();
+            expect(p01Row?.deleted_at).toBeNull();
+
+            // P-02: active -> deletion_requested
+            const p02Create = await projectService.createProject(physSubA, {
+              name: "P02 Active to Deletion Requested",
+            });
+            expect(p02Create.kind).toBe("success");
+            const p02Id = p02Create.project.id;
+
+            const p02DelRes = await projectService.requestProjectDeletion(physSubA, p02Id);
+            expect(p02DelRes.kind).toBe("success");
+            if (p02DelRes.kind !== "success") throw new Error("Expected P-02 request deletion to succeed");
+            expect(p02DelRes.project.lifecycleStatus).toBe("deletion_requested");
+
+            const [p02Row] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p02Id}
+            `;
+            expect(p02Row?.lifecycle_status).toBe("deletion_requested");
+            expect(p02Row?.deletion_requested_at).not.toBeNull();
+            expect(p02Row?.archived_at).toBeNull();
+            expect(p02Row?.deleted_at).toBeNull();
+
+            // P-03: archived -> deletion_requested (preserves archived_at)
+            const p03Create = await projectService.createProject(physSubA, {
+              name: "P03 Archived to Deletion Requested",
+            });
+            expect(p03Create.kind).toBe("success");
+            const p03Id = p03Create.project.id;
+
+            await projectService.archiveProject(physSubA, p03Id);
+            const [p03RowArchived] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p03Id}
+            `;
+            expect(p03RowArchived?.archived_at).not.toBeNull();
+            const originalArchivedAt = p03RowArchived?.archived_at?.toISOString();
+
+            const p03DelRes = await projectService.requestProjectDeletion(physSubA, p03Id);
+            expect(p03DelRes.kind).toBe("success");
+            if (p03DelRes.kind !== "success") throw new Error("Expected P-03 request deletion to succeed");
+            expect(p03DelRes.project.lifecycleStatus).toBe("deletion_requested");
+
+            const [p03RowAfter] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p03Id}
+            `;
+            expect(p03RowAfter?.lifecycle_status).toBe("deletion_requested");
+            expect(p03RowAfter?.archived_at?.toISOString()).toBe(originalArchivedAt);
+            expect(p03RowAfter?.deletion_requested_at).not.toBeNull();
+
+            // P-04: archived -> archive, idempotencia estricta
+            const [p04RowBefore] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p01Id}
+            `;
+            const p04ArchivedAtBefore = p04RowBefore?.archived_at?.toISOString();
+            const p04UpdatedAtBefore = p04RowBefore?.updated_at?.toISOString();
+
+            const p04IdempotentRes = await projectService.archiveProject(physSubA, p01Id);
+            expect(p04IdempotentRes.kind).toBe("success");
+            if (p04IdempotentRes.kind !== "success") throw new Error("Expected P-04 to succeed");
+            expect(p04IdempotentRes.project.lifecycleStatus).toBe("archived");
+
+            const [p04RowAfter] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p01Id}
+            `;
+            expect(p04RowAfter?.archived_at?.toISOString()).toBe(p04ArchivedAtBefore);
+            expect(p04RowAfter?.updated_at?.toISOString()).toBe(p04UpdatedAtBefore);
+
+            // P-05: deletion_requested -> request_deletion, idempotencia estricta
+            const [p05RowBefore] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p02Id}
+            `;
+            const p05DelAtBefore = p05RowBefore?.deletion_requested_at?.toISOString();
+            const p05UpdatedAtBefore = p05RowBefore?.updated_at?.toISOString();
+
+            const p05IdempotentRes = await projectService.requestProjectDeletion(physSubA, p02Id);
+            expect(p05IdempotentRes.kind).toBe("success");
+            if (p05IdempotentRes.kind !== "success") throw new Error("Expected P-05 to succeed");
+            expect(p05IdempotentRes.project.lifecycleStatus).toBe("deletion_requested");
+
+            const [p05RowAfter] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p02Id}
+            `;
+            expect(p05RowAfter?.deletion_requested_at?.toISOString()).toBe(p05DelAtBefore);
+            expect(p05RowAfter?.updated_at?.toISOString()).toBe(p05UpdatedAtBefore);
+
+            // P-06: deletion_requested -> archive, rechazo sin UPDATE
+            const p06Res = await projectService.archiveProject(physSubA, p02Id);
+            expect(p06Res.kind).toBe("invalid_lifecycle_transition");
+
+            const [p06RowAfter] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${p02Id}
+            `;
+            expect(p06RowAfter?.lifecycle_status).toBe("deletion_requested");
+            expect(p06RowAfter?.updated_at?.toISOString()).toBe(p05UpdatedAtBefore);
+
+            // P-07: deleted -> acción, respuesta not_found
+            const p07Create = await projectService.createProject(physSubA, {
+              name: "P07 Deleted Project",
+            });
+            expect(p07Create.kind).toBe("success");
+            const p07Id = p07Create.project.id;
+
+            await adminReserved`
+              UPDATE workspace_private.projects
+              SET lifecycle_status = 'deleted', deleted_at = now()
+              WHERE id = ${p07Id}
+            `;
+
+            const p07ArchiveRes = await projectService.archiveProject(physSubA, p07Id);
+            expect(p07ArchiveRes.kind).toBe("project_not_found");
+
+            const p07DelRes = await projectService.requestProjectDeletion(physSubA, p07Id);
+            expect(p07DelRes.kind).toBe("project_not_found");
+
+            // P-08: sujeto ajeno -> acción, respuesta indistinguible de recurso inexistente
+            const p08AlienArchive = await projectService.archiveProject(physSubB, p01Id);
+            expect(p08AlienArchive.kind).toBe("project_not_found");
+
+            const p08AlienDel = await projectService.requestProjectDeletion(physSubB, p01Id);
+            expect(p08AlienDel.kind).toBe("project_not_found");
+
+            const nonExistentId = "99999999-9999-4999-8999-999999999999";
+            const p08NonExistentArchive = await projectService.archiveProject(physSubA, nonExistentId);
+            expect(p08NonExistentArchive.kind).toBe("project_not_found");
+
+            // P-09: comprobar constraints DDL 0054 con consultas reales
+            const activeProjectsCount = await adminReserved<readonly { count: string }[]>`
+              SELECT count(*)::text as count FROM workspace_private.projects
+              WHERE lifecycle_status = 'active'
+                AND (archived_at IS NOT NULL OR deletion_requested_at IS NOT NULL OR deleted_at IS NOT NULL)
+            `;
+            expect(Number(activeProjectsCount[0]?.count)).toBe(0);
+
+            const archivedViolationCount = await adminReserved<readonly { count: string }[]>`
+              SELECT count(*)::text as count FROM workspace_private.projects
+              WHERE lifecycle_status = 'archived'
+                AND (deletion_requested_at IS NOT NULL OR deleted_at IS NOT NULL)
+            `;
+            expect(Number(archivedViolationCount[0]?.count)).toBe(0);
+
+            const delReqViolationCount = await adminReserved<readonly { count: string }[]>`
+              SELECT count(*)::text as count FROM workspace_private.projects
+              WHERE lifecycle_status = 'deletion_requested'
+                AND (deletion_requested_at IS NULL OR deleted_at IS NOT NULL)
+            `;
+            expect(Number(delReqViolationCount[0]?.count)).toBe(0);
+
+            // P-10: comprobar físicamente que las conversaciones hijas no reciben actualizaciones en cascada
+            const p10Create = await projectService.createProject(physSubA, {
+              name: "P10 Parent Project",
+            });
+            expect(p10Create.kind).toBe("success");
+            const p10Id = p10Create.project.id;
+
+            const convChild1Id = "33333333-3333-4333-8333-333333333331";
+            const convChild2Id = "33333333-3333-4333-8333-333333333332";
+
+            await adminReserved`
+              INSERT INTO workspace_private.conversations (
+                id, subject_id, scope_kind, project_id, last_turn_sequence, lifecycle_status, created_at, updated_at
+              ) VALUES
+                (${convChild1Id}, ${physSubA}, 'project', ${p10Id}, 0, 'active', now(), now()),
+                (${convChild2Id}, ${physSubA}, 'project', ${p10Id}, 0, 'archived', now(), now())
+            `;
+
+            const [child1Before] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${convChild1Id}
+            `;
+            const [child2Before] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${convChild2Id}
+            `;
+
+            // Mutar proyecto padre
+            await projectService.archiveProject(physSubA, p10Id);
+            await projectService.requestProjectDeletion(physSubA, p10Id);
+
+            const [child1After] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${convChild1Id}
+            `;
+            const [child2After] = await adminReserved<readonly ConversationRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.conversations WHERE id = ${convChild2Id}
+            `;
+
+            expect(child1After?.lifecycle_status).toBe("active");
+            expect(child1After?.updated_at?.toISOString()).toBe(child1Before?.updated_at?.toISOString());
+            expect(child2After?.lifecycle_status).toBe("archived");
+            expect(child2After?.updated_at?.toISOString()).toBe(child2Before?.updated_at?.toISOString());
+
+            // CONCURRENCIA REAL DE PROYECTOS:
+            // 1. Dos solicitudes de archive sobre el mismo recurso
+            const pConc1 = await projectService.createProject(physSubA, {
+              name: "Concurrency Test 1",
+            });
+            expect(pConc1.kind).toBe("success");
+            const pConc1Id = pConc1.project.id;
+
+            const [c1Res1, c1Res2] = await Promise.all([
+              projectService.archiveProject(physSubA, pConc1Id),
+              projectService.archiveProject(physSubA, pConc1Id),
+            ]);
+            expect(c1Res1.kind).toBe("success");
+            expect(c1Res2.kind).toBe("success");
+
+            const [pConc1Final] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${pConc1Id}
+            `;
+            expect(pConc1Final?.lifecycle_status).toBe("archived");
+
+            // 2. Archive concurrente con request_deletion
+            const pConc2 = await projectService.createProject(physSubA, {
+              name: "Concurrency Test 2",
+            });
+            expect(pConc2.kind).toBe("success");
+            const pConc2Id = pConc2.project.id;
+
+            const [c2ResArchive, c2ResDel] = await Promise.all([
+              projectService.archiveProject(physSubA, pConc2Id),
+              projectService.requestProjectDeletion(physSubA, pConc2Id),
+            ]);
+
+            expect(c2ResDel.kind).toBe("success");
+            if (c2ResArchive.kind !== "success") {
+              expect(c2ResArchive.kind).toBe("invalid_lifecycle_transition");
+            }
+
+            const [pConc2Final] = await adminReserved<readonly ProjectRow[]>`
+              SELECT id, lifecycle_status, archived_at, deletion_requested_at, deleted_at, updated_at
+              FROM workspace_private.projects WHERE id = ${pConc2Id}
+            `;
+            expect(pConc2Final?.lifecycle_status).toBe("deletion_requested");
           }
         );
       }

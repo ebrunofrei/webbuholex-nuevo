@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, or } from "drizzle-orm";
+import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import {
   workspaceProjects,
   isWorkspaceLifecycleStatus,
@@ -15,6 +15,7 @@ import {
   type UpdateWorkspaceProjectInput,
   type WorkspaceProjectDetail,
   type WorkspaceProjectSummary,
+  type MutateWorkspaceProjectLifecycleResult,
 } from "@/lib/schemas/workspace-project-management";
 
 export type WorkspacePrivateRoleRunner = <T>(
@@ -54,6 +55,16 @@ export interface WorkspaceProjectManagementService {
     | { readonly kind: "success"; readonly project: WorkspaceProjectDetail }
     | { readonly kind: "project_not_found" }
   >;
+
+  archiveProject(
+    subjectId: string,
+    projectId: string
+  ): Promise<MutateWorkspaceProjectLifecycleResult>;
+
+  requestProjectDeletion(
+    subjectId: string,
+    projectId: string
+  ): Promise<MutateWorkspaceProjectLifecycleResult>;
 
   updateProject(
     subjectId: string,
@@ -355,6 +366,131 @@ export class PostgresWorkspaceProjectManagementService
             : "active",
           createdAt: updatedRow.createdAt.toISOString(),
           updatedAt: updatedRow.updatedAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  async archiveProject(
+    subjectId: string,
+    projectId: string
+  ): Promise<MutateWorkspaceProjectLifecycleResult> {
+    return this.#mutateProjectLifecycle(subjectId, projectId, "archive");
+  }
+
+  async requestProjectDeletion(
+    subjectId: string,
+    projectId: string
+  ): Promise<MutateWorkspaceProjectLifecycleResult> {
+    return this.#mutateProjectLifecycle(subjectId, projectId, "request_deletion");
+  }
+
+  async #mutateProjectLifecycle(
+    subjectId: string,
+    projectId: string,
+    action: "archive" | "request_deletion"
+  ): Promise<MutateWorkspaceProjectLifecycleResult> {
+    return await this.roleRunner(async (tx) => {
+      const existing = await tx
+        .select({
+          id: workspaceProjects.id,
+          name: workspaceProjects.name,
+          description: workspaceProjects.description,
+          lifecycleStatus: workspaceProjects.lifecycleStatus,
+          archivedAt: workspaceProjects.archivedAt,
+          deletionRequestedAt: workspaceProjects.deletionRequestedAt,
+          deletedAt: workspaceProjects.deletedAt,
+          createdAt: workspaceProjects.createdAt,
+          updatedAt: workspaceProjects.updatedAt,
+        })
+        .from(workspaceProjects)
+        .where(
+          and(
+            eq(workspaceProjects.id, projectId),
+            eq(workspaceProjects.subjectId, subjectId)
+          )
+        )
+        .for("update");
+
+      const project = existing[0];
+      if (!project) {
+        return { kind: "project_not_found" };
+      }
+
+      const currentStatus = isWorkspaceLifecycleStatus(project.lifecycleStatus)
+        ? project.lifecycleStatus
+        : "active";
+
+      if (currentStatus === "deleted") {
+        return { kind: "project_not_found" };
+      }
+
+      const targetStatus =
+        action === "archive" ? "archived" : "deletion_requested";
+
+      if (currentStatus === targetStatus) {
+        return {
+          kind: "success",
+          project: {
+            id: project.id,
+            name: project.name,
+            description: project.description,
+            lifecycleStatus: currentStatus,
+            createdAt: project.createdAt.toISOString(),
+            updatedAt: project.updatedAt.toISOString(),
+          },
+        };
+      }
+
+      if (currentStatus === "deletion_requested" && action === "archive") {
+        return {
+          kind: "invalid_lifecycle_transition",
+          currentStatus,
+          targetAction: action,
+        };
+      }
+
+      const updatedRows = await tx
+        .update(workspaceProjects)
+        .set({
+          lifecycleStatus: targetStatus,
+          archivedAt:
+            action === "archive" ? sql`now()` : project.archivedAt,
+          deletionRequestedAt:
+            action === "request_deletion" ? sql`now()` : null,
+          updatedAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(workspaceProjects.id, projectId),
+            eq(workspaceProjects.subjectId, subjectId)
+          )
+        )
+        .returning({
+          id: workspaceProjects.id,
+          name: workspaceProjects.name,
+          description: workspaceProjects.description,
+          lifecycleStatus: workspaceProjects.lifecycleStatus,
+          createdAt: workspaceProjects.createdAt,
+          updatedAt: workspaceProjects.updatedAt,
+        });
+
+      const updated = updatedRows[0];
+      if (!updated) {
+        throw new Error("Failed to update workspace project lifecycle status");
+      }
+
+      return {
+        kind: "success",
+        project: {
+          id: updated.id,
+          name: updated.name,
+          description: updated.description,
+          lifecycleStatus: isWorkspaceLifecycleStatus(updated.lifecycleStatus)
+            ? updated.lifecycleStatus
+            : targetStatus,
+          createdAt: updated.createdAt.toISOString(),
+          updatedAt: updated.updatedAt.toISOString(),
         },
       };
     });

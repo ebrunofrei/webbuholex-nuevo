@@ -125,3 +125,22 @@ export interface WorkspaceProjectDetail {
   readonly createdAt: string;
   readonly updatedAt: string;
 }
+
+export const mutateWorkspaceProjectLifecycleSchema = z
+  .object({
+    action: z.enum(["archive", "request_deletion"]),
+  })
+  .strict();
+
+export type MutateWorkspaceProjectLifecycleInput = z.infer<
+  typeof mutateWorkspaceProjectLifecycleSchema
+>;
+
+export type MutateWorkspaceProjectLifecycleResult =
+  | { readonly kind: "success"; readonly project: WorkspaceProjectDetail }
+  | { readonly kind: "project_not_found" }
+  | {
+      readonly kind: "invalid_lifecycle_transition";
+      readonly currentStatus: WorkspaceLifecycleStatus;
+      readonly targetAction: MutateWorkspaceProjectLifecycleInput["action"];
+    };
