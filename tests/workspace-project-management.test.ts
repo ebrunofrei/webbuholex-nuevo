@@ -35,6 +35,7 @@ import {
   type WorkspaceProjectSummary,
   type WorkspaceProjectDetail,
 } from "@/lib/schemas/workspace-project-management";
+import * as projectRoute from "@/app/api/workspace/projects/[projectId]/route";
 
 const VALID_SUBJECT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const VALID_PROJECT_A1 = "11111111-1111-4111-8111-111111111111";
@@ -470,6 +471,542 @@ describe("EVII-01B.3H: Gestión Autenticada de Proyectos Hermes", () => {
       expect(decodeProjectsCursor("not-base64-json")).toBeNull();
       expect(decodeProjectsCursor("")).toBeNull();
       expect(decodeProjectsCursor("a".repeat(1000))).toBeNull();
+    });
+  });
+
+  // =========================================================================
+  // III. TRANSPORTE HTTP DE CICLO DE VIDA DE PROYECTOS (EVII-04-PRIVACY-03-PHASE-A2.3-S2-I1)
+  // =========================================================================
+  describe("III. Transporte HTTP de Ciclo de Vida de Proyectos (EVII-04-PRIVACY-03-PHASE-A2.3-S2-I1)", () => {
+    it("1. PATCH archive exitoso", async () => {
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async archiveProject(subId, projId) {
+          if (subId === VALID_SUBJECT_A && projId === VALID_PROJECT_A1) {
+            return {
+              kind: "success",
+              project: {
+                id: VALID_PROJECT_A1,
+                name: "Proyecto Arbitral",
+                description: null,
+                lifecycleStatus: "archived",
+                createdAt: "2026-10-30T10:00:00.000Z",
+                updatedAt: "2026-10-30T12:00:00.000Z",
+              },
+            };
+          }
+          return { kind: "project_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.project?.id).toBe(VALID_PROJECT_A1);
+      expect(body.data?.project?.lifecycleStatus).toBe("archived");
+    });
+
+    it("2. PATCH request_deletion exitoso", async () => {
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async requestProjectDeletion(subId, projId) {
+          if (subId === VALID_SUBJECT_A && projId === VALID_PROJECT_A1) {
+            return {
+              kind: "success",
+              project: {
+                id: VALID_PROJECT_A1,
+                name: "Proyecto Arbitral",
+                description: null,
+                lifecycleStatus: "deletion_requested",
+                createdAt: "2026-10-30T10:00:00.000Z",
+                updatedAt: "2026-10-30T12:00:00.000Z",
+              },
+            };
+          }
+          return { kind: "project_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "request_deletion" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.project?.id).toBe(VALID_PROJECT_A1);
+      expect(body.data?.project?.lifecycleStatus).toBe("deletion_requested");
+    });
+
+    it("3. Repetición idempotente", async () => {
+      let callCount = 0;
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async archiveProject(subId, projId) {
+          callCount++;
+          return {
+            kind: "success",
+            project: {
+              id: projId,
+              name: "Proyecto",
+              description: null,
+              lifecycleStatus: "archived",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T12:00:00.000Z",
+            },
+          };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res1 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res1.status).toBe(200);
+
+      const res2 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res2.status).toBe(200);
+      expect(callCount).toBe(2);
+    });
+
+    it("4. Transición inválida → 409", async () => {
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async archiveProject() {
+          return {
+            kind: "invalid_lifecycle_transition",
+            currentStatus: "deletion_requested",
+            targetAction: "archive",
+          };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(409);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("invalid_lifecycle_transition");
+      expect(body.error?.message).toBe("Transición de ciclo de vida no permitida.");
+    });
+
+    it("5. Recurso deleted → 404 (no 409)", async () => {
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async archiveProject() {
+          return { kind: "project_not_found" };
+        },
+        async requestProjectDeletion() {
+          return { kind: "project_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const resArchive = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resArchive.status).toBe(404);
+      const bodyArchive = await parseResponseBody(resArchive);
+      expect(bodyArchive.ok).toBe(false);
+      expect(bodyArchive.error?.code).toBe("project_not_found");
+
+      const resDel = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "request_deletion" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resDel.status).toBe(404);
+      const bodyDel = await parseResponseBody(resDel);
+      expect(bodyDel.ok).toBe(false);
+      expect(bodyDel.error?.code).toBe("project_not_found");
+    });
+
+    it("6. Recurso ajeno → 404", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(404);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("project_not_found");
+    });
+
+    it("7. Recurso inexistente → 404", async () => {
+      const nonExistent = "99999999-9999-4999-8999-999999999999";
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${nonExistent}`,
+          "PATCH",
+          { action: "request_deletion" }
+        ),
+        { params: Promise.resolve({ projectId: nonExistent }) }
+      );
+      expect(res.status).toBe(404);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("project_not_found");
+    });
+
+    it("8. Payload mixto → 400", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+
+      const resMixed1 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive", name: "Nombre Mezclado" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resMixed1.status).toBe(400);
+      const body1 = await parseResponseBody(resMixed1);
+      expect(body1.ok).toBe(false);
+      expect(body1.error?.code).toBe("invalid_input");
+
+      const resMixed2 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "request_deletion", description: "Desc Mezclada" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resMixed2.status).toBe(400);
+      const body2 = await parseResponseBody(resMixed2);
+      expect(body2.ok).toBe(false);
+      expect(body2.error?.code).toBe("invalid_input");
+    });
+
+    it("9. Acción desconocida → 400", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      for (const badAction of ["restore", "delete", "purge", "unknown_action", ""]) {
+        const res = await handler(
+          makeJsonRequest(
+            `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+            "PATCH",
+            { action: badAction }
+          ),
+          { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+        );
+        expect(res.status).toBe(400);
+        const body = await parseResponseBody(res);
+        expect(body.ok).toBe(false);
+        expect(body.error?.code).toBe("invalid_input");
+      }
+    });
+
+    it("10. Campos prohibidos → 400", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      const forbiddenPayloads = [
+        { action: "archive", subjectId: "99999999-9999-4999-8999-999999999999" },
+        { action: "archive", lifecycleStatus: "deleted" },
+        { action: "archive", id: VALID_PROJECT_A1 },
+        { action: "request_deletion", createdAt: "2026-10-30T10:00:00Z" },
+        { action: "request_deletion", updatedAt: "2026-10-30T10:00:00Z" },
+        { action: "archive", extraProperty: "not_allowed" },
+      ];
+
+      for (const payload of forbiddenPayloads) {
+        const res = await handler(
+          makeJsonRequest(
+            `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+            "PATCH",
+            payload
+          ),
+          { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+        );
+        expect(res.status).toBe(400);
+        const body = await parseResponseBody(res);
+        expect(body.ok).toBe(false);
+        expect(body.error?.code).toBe("invalid_input");
+      }
+    });
+
+    it("11. PATCH de metadatos anterior sigue funcionando", async () => {
+      let updateCalled = false;
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async updateProject(subId, projId, input) {
+          updateCalled = true;
+          return {
+            kind: "success",
+            project: {
+              id: projId,
+              name: input.name ?? "Nombre",
+              description: input.description ?? null,
+              lifecycleStatus: "active",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T12:00:00.000Z",
+            },
+          };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { name: "Nuevo Nombre del Proyecto", description: "Nueva Descripcion" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      expect(updateCalled).toBe(true);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.project?.name).toBe("Nuevo Nombre del Proyecto");
+    });
+
+    it("12. GET anterior permanece operativo", async () => {
+      let getCalled = false;
+      const service: WorkspaceProjectManagementService = {
+        ...defaultMockService,
+        async getProject(subId, projId) {
+          getCalled = true;
+          return {
+            kind: "success",
+            project: {
+              id: projId,
+              name: "Proyecto Existente",
+              description: null,
+              lifecycleStatus: "active",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T10:00:00.000Z",
+            },
+          };
+        },
+      };
+
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          projectService: service,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "GET"
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      expect(getCalled).toBe(true);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.project?.name).toBe("Proyecto Existente");
+    });
+
+    it("13. Falta de sesión → 401", async () => {
+      const handler = createWorkspaceProjectDetailHandler({
+        getSession: async () => null,
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(401);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("authentication_required");
+    });
+
+    it("14. Origen rechazado → 403", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" },
+          { origin: "https://unauthorized-origin.com" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(403);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("origin_not_allowed");
+    });
+
+    it("15. Content-Type inválido → 415", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+
+      const resText = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          JSON.stringify({ action: "archive" }),
+          { "content-type": "text/plain" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resText.status).toBe(415);
+      const bodyText = await parseResponseBody(resText);
+      expect(bodyText.ok).toBe(false);
+      expect(bodyText.error?.code).toBe("unsupported_media_type");
+
+      const resMissing = await handler(
+        new Request(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          {
+            method: "PATCH",
+            headers: { origin: "https://www.buholex.com" },
+            body: JSON.stringify({ action: "archive" }),
+          }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(resMissing.status).toBe(415);
+    });
+
+    it("16. Body superior al límite → 413", async () => {
+      const handler = createWorkspaceProjectDetailHandler({
+        ...defaultMockDeps,
+        maxBodyBytes: 128,
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          JSON.stringify({ action: "archive", padding: "x".repeat(300) })
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(413);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("payload_too_large");
+    });
+
+    it("17. DELETE no permitido → 405", async () => {
+      const handler = createWorkspaceProjectDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "DELETE"
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(res.status).toBe(405);
+      expect(res.headers.get("Allow")).toBe("GET, PATCH");
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("method_not_allowed");
+    });
+
+    it("18. Exportes reales de la ruta de proyectos (GET, PATCH, sin DELETE)", async () => {
+      expect(typeof projectRoute.GET).toBe("function");
+      expect(typeof projectRoute.PATCH).toBe("function");
+      expect("DELETE" in projectRoute).toBe(false);
+
+      const unauthRes = await projectRoute.PATCH(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/projects/${VALID_PROJECT_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ projectId: VALID_PROJECT_A1 }) }
+      );
+      expect(unauthRes.status).toBe(401);
     });
   });
 

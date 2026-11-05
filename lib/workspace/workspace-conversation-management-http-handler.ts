@@ -16,6 +16,7 @@ import {
   createWorkspaceConversationSchema,
   listWorkspaceConversationsQuerySchema,
   listWorkspaceMessagesQuerySchema,
+  mutateWorkspaceConversationLifecycleSchema,
 } from "@/lib/schemas/workspace-conversation-management";
 
 export const MAX_MANAGEMENT_BODY_BYTES = 16384 as const; // 16 KB
@@ -576,22 +577,68 @@ export function createWorkspaceConversationsCollectionHandler(
   };
 }
 
+const FORBIDDEN_CONVERSATION_MUTATION_KEYS = [
+  "subjectId",
+  "id",
+  "createdAt",
+  "updatedAt",
+  "lifecycleStatus",
+] as const;
+
+function checkForbiddenConversationMutationKeys(
+  json: unknown
+): string | null {
+  if (typeof json !== "object" || json === null) {
+    return null;
+  }
+  for (const key of FORBIDDEN_CONVERSATION_MUTATION_KEYS) {
+    if (key in json) {
+      return key;
+    }
+  }
+  return null;
+}
+
 export function createWorkspaceConversationDetailHandler(
   deps: WorkspaceConversationManagementHandlerDependencies = {}
 ) {
+  const maxBodyBytes = deps.maxBodyBytes ?? MAX_MANAGEMENT_BODY_BYTES;
+
   return async function handleConversationDetail(
     request: Request,
     context?: {
       params?: Promise<{ conversationId: string }> | { conversationId: string };
     }
   ): Promise<NextResponse> {
-    if (request.method !== "GET") {
+    const method = request.method;
+
+    if (method !== "GET" && method !== "PATCH") {
       return errorResponse(
         405,
         "method_not_allowed",
         "Método HTTP no permitido.",
-        { Allow: "GET" }
+        { Allow: "GET, PATCH" }
       );
+    }
+
+    // Early Content-Type verification for PATCH
+    if (method === "PATCH") {
+      const contentTypeHeader = request.headers.get("content-type");
+      if (!contentTypeHeader) {
+        return errorResponse(
+          415,
+          "unsupported_media_type",
+          "Se requiere Content-Type application/json."
+        );
+      }
+      const mediaType = contentTypeHeader.split(";", 1)[0]?.trim().toLowerCase();
+      if (mediaType !== "application/json") {
+        return errorResponse(
+          415,
+          "unsupported_media_type",
+          "Tipo de contenido no soportado. Utilice application/json."
+        );
+      }
     }
 
     const gateResult = await executeAuthAndRuntimeGate(request, deps);
@@ -614,13 +661,95 @@ export function createWorkspaceConversationDetailHandler(
     }
     const conversationId = parseId.data;
 
-    try {
-      const getResult = await runtime.managementService.getConversation(
-        subjectId,
-        conversationId
-      );
+    // --- GET: Consultar detalle de conversación propia ---
+    if (method === "GET") {
+      try {
+        const getResult = await runtime.managementService.getConversation(
+          subjectId,
+          conversationId
+        );
 
-      if (getResult.kind === "conversation_not_found") {
+        if (getResult.kind === "conversation_not_found") {
+          return errorResponse(
+            404,
+            "conversation_not_found",
+            "La conversación solicitada no existe o no se encuentra autorizada.",
+            responseHeaders
+          );
+        }
+
+        return NextResponse.json(
+          {
+            ok: true,
+            data: {
+              conversation: getResult.conversation,
+            },
+          },
+          {
+            status: 200,
+            headers: responseHeaders,
+          }
+        );
+      } catch {
+        return errorResponse(
+          500,
+          "unexpected_internal_failure",
+          "Error inesperado al consultar la conversación.",
+          responseHeaders
+        );
+      }
+    }
+
+    // --- PATCH: Mutar ciclo de vida de conversación ---
+    const bodyResult = await readBodyWithLimit(request, maxBodyBytes);
+    if (!bodyResult.ok) {
+      return errorResponse(
+        bodyResult.status,
+        bodyResult.code,
+        bodyResult.message,
+        responseHeaders
+      );
+    }
+
+    // Check client did not send forbidden immutable/server fields
+    const forbiddenKey = checkForbiddenConversationMutationKeys(bodyResult.json);
+    if (forbiddenKey !== null) {
+      return errorResponse(
+        400,
+        "invalid_input",
+        `No está permitido modificar '${forbiddenKey}' desde el cliente.`,
+        responseHeaders
+      );
+    }
+
+    const parseResult = mutateWorkspaceConversationLifecycleSchema.safeParse(
+      bodyResult.json
+    );
+    if (!parseResult.success) {
+      const issue = parseResult.error.issues[0];
+      return errorResponse(
+        400,
+        "invalid_input",
+        issue?.message ?? "Parámetros de mutación de ciclo de vida no válidos.",
+        responseHeaders
+      );
+    }
+
+    const { action } = parseResult.data;
+
+    try {
+      const result =
+        action === "archive"
+          ? await runtime.managementService.archiveConversation(
+              subjectId,
+              conversationId
+            )
+          : await runtime.managementService.requestConversationDeletion(
+              subjectId,
+              conversationId
+            );
+
+      if (result.kind === "conversation_not_found") {
         return errorResponse(
           404,
           "conversation_not_found",
@@ -629,11 +758,20 @@ export function createWorkspaceConversationDetailHandler(
         );
       }
 
+      if (result.kind === "invalid_lifecycle_transition") {
+        return errorResponse(
+          409,
+          "invalid_lifecycle_transition",
+          "Transición de ciclo de vida no permitida.",
+          responseHeaders
+        );
+      }
+
       return NextResponse.json(
         {
           ok: true,
           data: {
-            conversation: getResult.conversation,
+            conversation: result.conversation,
           },
         },
         {
@@ -645,7 +783,7 @@ export function createWorkspaceConversationDetailHandler(
       return errorResponse(
         500,
         "unexpected_internal_failure",
-        "Error inesperado al consultar la conversación.",
+        "Error inesperado al mutar el ciclo de vida de la conversación.",
         responseHeaders
       );
     }

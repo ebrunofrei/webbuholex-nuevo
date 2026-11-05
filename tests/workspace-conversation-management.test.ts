@@ -37,6 +37,7 @@ import {
   encodeConversationsCursor,
   decodeConversationsCursor,
 } from "@/lib/schemas/workspace-conversation-management";
+import * as conversationRoute from "@/app/api/workspace/conversations/[conversationId]/route";
 
 const VALID_SUBJECT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const VALID_SUBJECT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -205,7 +206,7 @@ export const httpConversationGeneralSchema = z
     scopeKind: z.literal("general"),
     projectId: z.null(),
     lastTurnSequence: z.number().int().nonnegative(),
-    lifecycleStatus: z.enum(["active", "archived", "deleted"]),
+    lifecycleStatus: z.enum(["active", "archived", "deletion_requested", "deleted"]),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -217,7 +218,7 @@ export const httpConversationProjectSchema = z
     scopeKind: z.literal("project"),
     projectId: z.string().uuid(),
     lastTurnSequence: z.number().int().nonnegative(),
-    lifecycleStatus: z.enum(["active", "archived", "deleted"]),
+    lifecycleStatus: z.enum(["active", "archived", "deletion_requested", "deleted"]),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -1904,6 +1905,506 @@ describe("EVII-01B.3G: Workspace Conversation Management & Message Recovery", ()
       expect(releaseLockSig.isSettled()).toBe(true);
       // 8 & 10. Recolección de tareas y ausencia de tareas pendientes
       expect(lockAcquiredSig.isSettled()).toBe(true);
+    });
+  });
+
+  // =========================================================================
+  // IE. TRANSPORTE HTTP DE CICLO DE VIDA DE CONVERSACIONES (EVII-04-PRIVACY-03-PHASE-A2.3-S2-I1)
+  // =========================================================================
+  describe("IE. Transporte HTTP de Ciclo de Vida de Conversaciones (EVII-04-PRIVACY-03-PHASE-A2.3-S2-I1)", () => {
+    it("1. PATCH archive exitoso", async () => {
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async archiveConversation(subId, convId) {
+          if (subId === VALID_SUBJECT_A && convId === VALID_CONVERSATION_A1) {
+            return {
+              kind: "success",
+              conversation: {
+                id: VALID_CONVERSATION_A1,
+                projectId: VALID_PROJECT_A1,
+                scopeKind: "project",
+                lastTurnSequence: 0,
+                lifecycleStatus: "archived",
+                createdAt: "2026-10-30T10:00:00.000Z",
+                updatedAt: "2026-10-30T12:00:00.000Z",
+              },
+            };
+          }
+          return { kind: "conversation_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.conversation?.id).toBe(VALID_CONVERSATION_A1);
+      expect(body.data?.conversation?.lifecycleStatus).toBe("archived");
+    });
+
+    it("2. PATCH request_deletion exitoso", async () => {
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async requestConversationDeletion(subId, convId) {
+          if (subId === VALID_SUBJECT_A && convId === VALID_CONVERSATION_A1) {
+            return {
+              kind: "success",
+              conversation: {
+                id: VALID_CONVERSATION_A1,
+                projectId: VALID_PROJECT_A1,
+                scopeKind: "project",
+                lastTurnSequence: 0,
+                lifecycleStatus: "deletion_requested",
+                createdAt: "2026-10-30T10:00:00.000Z",
+                updatedAt: "2026-10-30T12:00:00.000Z",
+              },
+            };
+          }
+          return { kind: "conversation_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "request_deletion" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.conversation?.id).toBe(VALID_CONVERSATION_A1);
+      expect(body.data?.conversation?.lifecycleStatus).toBe("deletion_requested");
+    });
+
+    it("3. Repetición idempotente", async () => {
+      let callCount = 0;
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async archiveConversation(subId, convId) {
+          callCount++;
+          return {
+            kind: "success",
+            conversation: {
+              id: convId,
+              projectId: VALID_PROJECT_A1,
+              scopeKind: "project",
+              lastTurnSequence: 0,
+              lifecycleStatus: "archived",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T12:00:00.000Z",
+            },
+          };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res1 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res1.status).toBe(200);
+
+      const res2 = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res2.status).toBe(200);
+      expect(callCount).toBe(2);
+    });
+
+    it("4. Transición inválida → 409", async () => {
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async archiveConversation() {
+          return {
+            kind: "invalid_lifecycle_transition",
+            currentStatus: "deletion_requested",
+            targetAction: "archive",
+          };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(409);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("invalid_lifecycle_transition");
+      expect(body.error?.message).toBe("Transición de ciclo de vida no permitida.");
+    });
+
+    it("5. Recurso deleted → 404 (no 409)", async () => {
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async archiveConversation() {
+          return { kind: "conversation_not_found" };
+        },
+        async requestConversationDeletion() {
+          return { kind: "conversation_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const resArchive = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(resArchive.status).toBe(404);
+      const bodyArchive = await parseResponseBody(resArchive);
+      expect(bodyArchive.ok).toBe(false);
+      expect(bodyArchive.error?.code).toBe("conversation_not_found");
+
+      const resDel = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "request_deletion" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(resDel.status).toBe(404);
+      const bodyDel = await parseResponseBody(resDel);
+      expect(bodyDel.ok).toBe(false);
+      expect(bodyDel.error?.code).toBe("conversation_not_found");
+    });
+
+    it("6. Recurso ajeno o inexistente → 404", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(404);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("conversation_not_found");
+    });
+
+    it("7. Proyecto padre inactivo → 404", async () => {
+      // Cuando el dominio detecta que el proyecto padre está inactivo, devuelve conversation_not_found
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async archiveConversation() {
+          return { kind: "conversation_not_found" };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(404);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("conversation_not_found");
+    });
+
+    it("8. Acción desconocida → 400", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      for (const badAction of ["restore", "delete", "purge", "unknown_action", ""]) {
+        const res = await handler(
+          makeJsonRequest(
+            `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+            "PATCH",
+            { action: badAction }
+          ),
+          { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+        );
+        expect(res.status).toBe(400);
+        const body = await parseResponseBody(res);
+        expect(body.ok).toBe(false);
+        expect(body.error?.code).toBe("invalid_input");
+      }
+    });
+
+    it("9. Campos adicionales → 400", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      const forbiddenPayloads = [
+        { action: "archive", name: "nuevo nombre" },
+        { action: "archive", description: "desc" },
+        { action: "archive", subjectId: "99999999-9999-4999-8999-999999999999" },
+        { action: "archive", lifecycleStatus: "deleted" },
+        { action: "archive", id: VALID_CONVERSATION_A1 },
+        { action: "request_deletion", createdAt: "2026-10-30T10:00:00Z" },
+        { action: "request_deletion", updatedAt: "2026-10-30T10:00:00Z" },
+        { action: "archive", extraProp: 123 },
+      ];
+
+      for (const payload of forbiddenPayloads) {
+        const res = await handler(
+          makeJsonRequest(
+            `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+            "PATCH",
+            payload
+          ),
+          { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+        );
+        expect(res.status).toBe(400);
+        const body = await parseResponseBody(res);
+        expect(body.ok).toBe(false);
+        expect(body.error?.code).toBe("invalid_input");
+      }
+    });
+
+    it("10. UUID inválido → 400", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          "https://www.buholex.com/api/workspace/conversations/invalid-not-uuid",
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: "invalid-not-uuid" }) }
+      );
+      expect(res.status).toBe(400);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("invalid_input");
+      expect(body.error?.message).toContain("UUID");
+    });
+
+    it("11. Sin autenticación → 401", async () => {
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => null,
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(401);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("authentication_required");
+    });
+
+    it("12. Origen rechazado → 403", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" },
+          { origin: "https://hostile-site.com" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(403);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("origin_not_allowed");
+    });
+
+    it("13. Content-Type inválido → 415", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+
+      const resText = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          JSON.stringify({ action: "archive" }),
+          { "content-type": "text/plain" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(resText.status).toBe(415);
+      const bodyText = await parseResponseBody(resText);
+      expect(bodyText.ok).toBe(false);
+      expect(bodyText.error?.code).toBe("unsupported_media_type");
+
+      const resMissing = await handler(
+        new Request(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          {
+            method: "PATCH",
+            headers: { origin: "https://www.buholex.com" },
+            body: JSON.stringify({ action: "archive" }),
+          }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(resMissing.status).toBe(415);
+    });
+
+    it("14. Body superior al límite → 413", async () => {
+      const handler = createWorkspaceConversationDetailHandler({
+        ...defaultMockDeps,
+        maxBodyBytes: 128,
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          JSON.stringify({ action: "archive", padding: "x".repeat(300) })
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(413);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("payload_too_large");
+    });
+
+    it("15. DELETE no permitido → 405", async () => {
+      const handler = createWorkspaceConversationDetailHandler(defaultMockDeps);
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "DELETE"
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(405);
+      expect(res.headers.get("Allow")).toBe("GET, PATCH");
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(false);
+      expect(body.error?.code).toBe("method_not_allowed");
+    });
+
+    it("16. GET preexistente preservado", async () => {
+      let getCalled = false;
+      const mockService: WorkspaceConversationManagementService = {
+        ...defaultMockService,
+        async getConversation(subId, convId) {
+          getCalled = true;
+          return {
+            kind: "success",
+            conversation: {
+              id: convId,
+              projectId: VALID_PROJECT_A1,
+              scopeKind: "project",
+              lastTurnSequence: 0,
+              lifecycleStatus: "active",
+              createdAt: "2026-10-30T10:00:00.000Z",
+              updatedAt: "2026-10-30T10:00:00.000Z",
+            },
+          };
+        },
+      };
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => createAuthenticatedSession(),
+        runtimeFactory: () => ({
+          managementService: mockService,
+          subjectRepository: createMockSubjectRepository(),
+        }),
+      });
+
+      const res = await handler(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "GET"
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(res.status).toBe(200);
+      expect(getCalled).toBe(true);
+      const body = await parseResponseBody(res);
+      expect(body.ok).toBe(true);
+      expect(body.data?.conversation?.id).toBe(VALID_CONVERSATION_A1);
+    });
+
+    it("17. Exportes reales de la ruta de conversaciones (GET, PATCH, sin DELETE)", async () => {
+      expect(typeof conversationRoute.GET).toBe("function");
+      expect(typeof conversationRoute.PATCH).toBe("function");
+      expect("DELETE" in conversationRoute).toBe(false);
+
+      const unauthRes = await conversationRoute.PATCH(
+        makeJsonRequest(
+          `https://www.buholex.com/api/workspace/conversations/${VALID_CONVERSATION_A1}`,
+          "PATCH",
+          { action: "archive" }
+        ),
+        { params: Promise.resolve({ conversationId: VALID_CONVERSATION_A1 }) }
+      );
+      expect(unauthRes.status).toBe(401);
     });
   });
 

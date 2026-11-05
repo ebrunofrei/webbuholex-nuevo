@@ -15,6 +15,7 @@ import {
   createWorkspaceProjectSchema,
   updateWorkspaceProjectSchema,
   listWorkspaceProjectsQuerySchema,
+  mutateWorkspaceProjectLifecycleSchema,
 } from "@/lib/schemas/workspace-project-management";
 
 export const MAX_PROJECT_MANAGEMENT_BODY_BYTES = 16384 as const; // 16 KB
@@ -672,6 +673,73 @@ export function createWorkspaceProjectDetailHandler(
         `No está permitido modificar '${forbiddenKey}' desde el cliente.`,
         responseHeaders
       );
+    }
+
+    const isLifecycleAction =
+      typeof bodyResult.json === "object" &&
+      bodyResult.json !== null &&
+      "action" in bodyResult.json;
+
+    if (isLifecycleAction) {
+      const parseResult = mutateWorkspaceProjectLifecycleSchema.safeParse(
+        bodyResult.json
+      );
+      if (!parseResult.success) {
+        const issue = parseResult.error.issues[0];
+        return errorResponse(
+          400,
+          "invalid_input",
+          issue?.message ?? "Parámetros de mutación de ciclo de vida no válidos.",
+          responseHeaders
+        );
+      }
+
+      const { action } = parseResult.data;
+
+      try {
+        const result =
+          action === "archive"
+            ? await runtime.projectService.archiveProject(subjectId, projectId)
+            : await runtime.projectService.requestProjectDeletion(subjectId, projectId);
+
+        if (result.kind === "project_not_found") {
+          return errorResponse(
+            404,
+            "project_not_found",
+            "El proyecto especificado no existe o no se encuentra autorizado.",
+            responseHeaders
+          );
+        }
+
+        if (result.kind === "invalid_lifecycle_transition") {
+          return errorResponse(
+            409,
+            "invalid_lifecycle_transition",
+            "Transición de ciclo de vida no permitida.",
+            responseHeaders
+          );
+        }
+
+        return NextResponse.json(
+          {
+            ok: true,
+            data: {
+              project: result.project,
+            },
+          },
+          {
+            status: 200,
+            headers: responseHeaders,
+          }
+        );
+      } catch {
+        return errorResponse(
+          500,
+          "unexpected_internal_failure",
+          "Error inesperado al mutar el ciclo de vida del proyecto.",
+          responseHeaders
+        );
+      }
     }
 
     const parseResult = updateWorkspaceProjectSchema.safeParse(
