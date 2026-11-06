@@ -5,8 +5,12 @@
  * Authenticated HTTP client communicating exclusively with Hermes workspace endpoints:
  * - GET /api/workspace/projects
  * - POST /api/workspace/projects
+ * - GET /api/workspace/projects/[projectId]
+ * - PATCH /api/workspace/projects/[projectId]
  * - GET /api/workspace/conversations
  * - POST /api/workspace/conversations
+ * - GET /api/workspace/conversations/[conversationId]
+ * - PATCH /api/workspace/conversations/[conversationId]
  * - GET /api/workspace/conversations/[conversationId]/messages
  * - POST /api/workspace/conversation
  *
@@ -21,13 +25,22 @@ import type {
   HermesApiResponse,
   ListProjectsResponseData,
   CreateProjectResponseData,
+  FetchProjectResponseData,
+  UpdateHermesProjectInput,
+  UpdateProjectResponseData,
+  MutateProjectLifecycleResponseData,
   ListConversationsResponseData,
   CreateConversationResponseData,
+  FetchConversationResponseData,
+  MutateConversationLifecycleResponseData,
   ListMessagesResponseData,
   HermesSendMessageSuccessData,
   SendConversationMessageInput,
   FetchConversationsScope,
   CreateConversationScopeInput,
+  WorkspaceClientLifecycleStatus,
+  WorkspaceProjectDetailDto,
+  WorkspaceConversationDetailDto,
 } from "./hermes-client-types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +58,16 @@ function parseErrorResponse(status: number, json: unknown): HermesApiResponse<ne
     return {
       ok: false,
       error: { code, message },
+    };
+  }
+
+  if (status === 400) {
+    return {
+      ok: false,
+      error: {
+        code: "invalid_input",
+        message: "Los datos de la solicitud son inválidos o no cumplen el formato esperado.",
+      },
     };
   }
 
@@ -74,6 +97,36 @@ function parseErrorResponse(status: number, json: unknown): HermesApiResponse<ne
       error: {
         code: "not_found",
         message: "El recurso solicitado no fue encontrado.",
+      },
+    };
+  }
+
+  if (status === 409) {
+    return {
+      ok: false,
+      error: {
+        code: "conflict",
+        message: "La operación entra en conflicto con el estado actual del recurso.",
+      },
+    };
+  }
+
+  if (status === 413) {
+    return {
+      ok: false,
+      error: {
+        code: "payload_too_large",
+        message: "El cuerpo de la solicitud supera el tamaño máximo permitido.",
+      },
+    };
+  }
+
+  if (status === 415) {
+    return {
+      ok: false,
+      error: {
+        code: "unsupported_media_type",
+        message: "El tipo de contenido no es compatible.",
       },
     };
   }
@@ -113,6 +166,140 @@ function parseSuccessResponse<T>(json: unknown): HermesApiResponse<T> {
     return {
       ok: true,
       data: json["data"] as T,
+    };
+  }
+
+  return {
+    ok: false,
+    error: {
+      code: "invalid_response_format",
+      message: "La estructura de respuesta del servidor es inválida.",
+    },
+  };
+}
+
+const UUID_REGEX =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+function validateSafeWorkspaceId(
+  id: unknown,
+  entityName: "proyecto" | "conversación"
+): HermesApiResponse<never> | null {
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    id.trim().length === 0 ||
+    id === "." ||
+    id === ".." ||
+    !UUID_REGEX.test(id)
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: "invalid_input",
+        message: `El identificador de ${entityName} debe ser un UUID válido.`,
+      },
+    };
+  }
+  return null;
+}
+
+function isWorkspaceClientLifecycleStatus(
+  val: unknown
+): val is WorkspaceClientLifecycleStatus {
+  return (
+    val === "active" ||
+    val === "archived" ||
+    val === "deletion_requested" ||
+    val === "deleted"
+  );
+}
+
+function isValidProjectDetailDto(val: unknown): val is WorkspaceProjectDetailDto {
+  if (!isRecord(val)) return false;
+  if (typeof val["id"] !== "string" || !UUID_REGEX.test(val["id"])) return false;
+  if (typeof val["name"] !== "string" || val["name"].length === 0) return false;
+  if (val["description"] !== null && typeof val["description"] !== "string") return false;
+  if (!isWorkspaceClientLifecycleStatus(val["lifecycleStatus"])) return false;
+  if (typeof val["createdAt"] !== "string" || val["createdAt"].length === 0) return false;
+  if (typeof val["updatedAt"] !== "string" || val["updatedAt"].length === 0) return false;
+  return true;
+}
+
+function isValidConversationDetailDto(
+  val: unknown
+): val is WorkspaceConversationDetailDto {
+  if (!isRecord(val)) return false;
+  if (typeof val["id"] !== "string" || !UUID_REGEX.test(val["id"])) return false;
+  if (
+    typeof val["lastTurnSequence"] !== "number" ||
+    !Number.isInteger(val["lastTurnSequence"]) ||
+    val["lastTurnSequence"] < 0
+  ) {
+    return false;
+  }
+  if (!isWorkspaceClientLifecycleStatus(val["lifecycleStatus"])) return false;
+  if (typeof val["createdAt"] !== "string" || val["createdAt"].length === 0) return false;
+  if (typeof val["updatedAt"] !== "string" || val["updatedAt"].length === 0) return false;
+
+  const scopeKind = val["scopeKind"];
+  const projectId = val["projectId"];
+
+  if (scopeKind === "general") {
+    return projectId === null;
+  }
+  if (scopeKind === "project") {
+    return typeof projectId === "string" && UUID_REGEX.test(projectId);
+  }
+  return false;
+}
+
+function parseProjectDetailResponse(
+  json: unknown,
+  expectedProjectId: string
+): HermesApiResponse<{ readonly project: WorkspaceProjectDetailDto }> {
+  if (
+    isRecord(json) &&
+    json["ok"] === true &&
+    isRecord(json["data"]) &&
+    "project" in json["data"] &&
+    isValidProjectDetailDto(json["data"]["project"]) &&
+    json["data"]["project"].id.toLowerCase() === expectedProjectId.toLowerCase()
+  ) {
+    return {
+      ok: true,
+      data: {
+        project: json["data"]["project"],
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    error: {
+      code: "invalid_response_format",
+      message: "La estructura de respuesta del servidor es inválida.",
+    },
+  };
+}
+
+function parseConversationDetailResponse(
+  json: unknown,
+  expectedConversationId: string
+): HermesApiResponse<{ readonly conversation: WorkspaceConversationDetailDto }> {
+  if (
+    isRecord(json) &&
+    json["ok"] === true &&
+    isRecord(json["data"]) &&
+    "conversation" in json["data"] &&
+    isValidConversationDetailDto(json["data"]["conversation"]) &&
+    json["data"]["conversation"].id.toLowerCase() === expectedConversationId.toLowerCase()
+  ) {
+    return {
+      ok: true,
+      data: {
+        conversation: json["data"]["conversation"],
+      },
     };
   }
 
@@ -205,6 +392,166 @@ export async function createHermesProject(input: {
   }
 }
 
+export async function fetchHermesProject(
+  projectId: string
+): Promise<HermesApiResponse<FetchProjectResponseData>> {
+  const idError = validateSafeWorkspaceId(projectId, "proyecto");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/projects/${encodeURIComponent(projectId)}`;
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseProjectDetailResponse(json, projectId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al consultar el proyecto.",
+      },
+    };
+  }
+}
+
+export async function updateHermesProject(
+  projectId: string,
+  input: UpdateHermesProjectInput
+): Promise<HermesApiResponse<UpdateProjectResponseData>> {
+  const idError = validateSafeWorkspaceId(projectId, "proyecto");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const payload: { name?: string; description?: string | null } = {};
+    if (input.name !== undefined) {
+      payload.name = input.name.trim();
+    }
+    if (input.description !== undefined) {
+      payload.description =
+        input.description !== null ? input.description.trim() : null;
+    }
+
+    const url = `/api/workspace/projects/${encodeURIComponent(projectId)}`;
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify(payload),
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseProjectDetailResponse(json, projectId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al actualizar el proyecto.",
+      },
+    };
+  }
+}
+
+export async function archiveHermesProject(
+  projectId: string
+): Promise<HermesApiResponse<MutateProjectLifecycleResponseData>> {
+  const idError = validateSafeWorkspaceId(projectId, "proyecto");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/projects/${encodeURIComponent(projectId)}`;
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify({ action: "archive" }),
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseProjectDetailResponse(json, projectId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al archivar el proyecto.",
+      },
+    };
+  }
+}
+
+export async function requestHermesProjectDeletion(
+  projectId: string
+): Promise<HermesApiResponse<MutateProjectLifecycleResponseData>> {
+  const idError = validateSafeWorkspaceId(projectId, "proyecto");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/projects/${encodeURIComponent(projectId)}`;
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify({ action: "request_deletion" }),
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseProjectDetailResponse(json, projectId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al solicitar la eliminación del proyecto.",
+      },
+    };
+  }
+}
+
 export async function fetchHermesConversations(
   scopeOrProjectId: string | FetchConversationsScope,
   params?: {
@@ -291,6 +638,118 @@ export async function createHermesConversation(
       error: {
         code: "network_error",
         message: "Error de red al crear la conversación.",
+      },
+    };
+  }
+}
+
+export async function fetchHermesConversation(
+  conversationId: string
+): Promise<HermesApiResponse<FetchConversationResponseData>> {
+  const idError = validateSafeWorkspaceId(conversationId, "conversación");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/conversations/${encodeURIComponent(conversationId)}`;
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseConversationDetailResponse(json, conversationId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al consultar la conversación.",
+      },
+    };
+  }
+}
+
+export async function archiveHermesConversation(
+  conversationId: string
+): Promise<HermesApiResponse<MutateConversationLifecycleResponseData>> {
+  const idError = validateSafeWorkspaceId(conversationId, "conversación");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/conversations/${encodeURIComponent(conversationId)}`;
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify({ action: "archive" }),
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseConversationDetailResponse(json, conversationId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al archivar la conversación.",
+      },
+    };
+  }
+}
+
+export async function requestHermesConversationDeletion(
+  conversationId: string
+): Promise<HermesApiResponse<MutateConversationLifecycleResponseData>> {
+  const idError = validateSafeWorkspaceId(conversationId, "conversación");
+  if (idError) {
+    return idError;
+  }
+
+  try {
+    const url = `/api/workspace/conversations/${encodeURIComponent(conversationId)}`;
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify({ action: "request_deletion" }),
+    });
+
+    const json: unknown = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      return parseErrorResponse(response.status, json);
+    }
+
+    return parseConversationDetailResponse(json, conversationId);
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "network_error",
+        message: "Error de red al solicitar la eliminación de la conversación.",
       },
     };
   }

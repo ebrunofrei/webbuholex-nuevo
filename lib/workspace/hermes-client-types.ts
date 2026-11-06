@@ -6,14 +6,22 @@
  * Fully decoupled from server-only and node:crypto modules.
  */
 
+export type WorkspaceClientLifecycleStatus =
+  | "active"
+  | "archived"
+  | "deletion_requested"
+  | "deleted";
+
 export interface WorkspaceProjectSummaryDto {
   readonly id: string;
   readonly name: string;
   readonly description: string | null;
-  readonly lifecycleStatus: "active" | "archived" | "deleted";
+  readonly lifecycleStatus: WorkspaceClientLifecycleStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
+
+export type WorkspaceProjectDetailDto = WorkspaceProjectSummaryDto;
 
 export type WorkspaceConversationSummaryDto =
   | {
@@ -21,7 +29,7 @@ export type WorkspaceConversationSummaryDto =
       readonly scopeKind: "general";
       readonly projectId: null;
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceClientLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     }
@@ -30,7 +38,7 @@ export type WorkspaceConversationSummaryDto =
       readonly scopeKind: "project";
       readonly projectId: string;
       readonly lastTurnSequence: number;
-      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly lifecycleStatus: WorkspaceClientLifecycleStatus;
       readonly createdAt: string;
       readonly updatedAt: string;
     };
@@ -130,6 +138,23 @@ export interface CreateProjectResponseData {
   readonly project: WorkspaceProjectSummaryDto;
 }
 
+export interface FetchProjectResponseData {
+  readonly project: WorkspaceProjectDetailDto;
+}
+
+export interface UpdateHermesProjectInput {
+  readonly name?: string | undefined;
+  readonly description?: string | null | undefined;
+}
+
+export interface UpdateProjectResponseData {
+  readonly project: WorkspaceProjectDetailDto;
+}
+
+export interface MutateProjectLifecycleResponseData {
+  readonly project: WorkspaceProjectDetailDto;
+}
+
 export interface ListConversationsResponseData {
   readonly items: readonly WorkspaceConversationSummaryDto[];
   readonly nextCursor: string | null;
@@ -138,6 +163,14 @@ export interface ListConversationsResponseData {
 
 export interface CreateConversationResponseData {
   readonly conversation: WorkspaceConversationSummaryDto;
+}
+
+export interface FetchConversationResponseData {
+  readonly conversation: WorkspaceConversationDetailDto;
+}
+
+export interface MutateConversationLifecycleResponseData {
+  readonly conversation: WorkspaceConversationDetailDto;
 }
 
 export interface ListMessagesResponseData {
