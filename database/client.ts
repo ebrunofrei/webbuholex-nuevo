@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "crypto";
 import postgres from "postgres";
 import { drizzle, PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
@@ -375,6 +376,54 @@ export function getJurisprudenceInterpretationReadDatabase(
   return created.db;
 }
 
+export function buildWorkspaceClientCacheKey(config: DatabaseRuntimeConfig): string {
+  let sanitizedHost = "unknown";
+  let sanitizedDb = "unknown";
+
+  try {
+    const parsed = new URL(config.url);
+    sanitizedHost = `${parsed.hostname}:${parsed.port || "5432"}`;
+    sanitizedDb = parsed.pathname.replace(/^\//, "");
+  } catch {
+    sanitizedHost = "invalid-url";
+  }
+
+  let sslFingerprint: Record<string, unknown>;
+  if (config.ssl && typeof config.ssl === "object") {
+    const caDigest = createHash("sha256").update(config.ssl.ca).digest("hex");
+    sslFingerprint = {
+      type: "strict",
+      rejectUnauthorized: config.ssl.rejectUnauthorized,
+      caDigest,
+      servername: config.ssl.servername ?? "",
+    };
+  } else {
+    sslFingerprint = {
+      type: "mode",
+      mode: config.ssl ?? "require",
+    };
+  }
+
+  const fingerprintPayload = JSON.stringify({
+    url: config.url,
+    max: config.maxConnections,
+    idle: config.idleTimeoutSeconds,
+    connect: config.connectTimeoutSeconds,
+    prepare: config.prepare,
+    ssl: sslFingerprint,
+  });
+
+  const hash = createHash("sha256").update(fingerprintPayload).digest("hex");
+
+  return `pg:${sanitizedHost}/${sanitizedDb}#${hash}`;
+}
+
+export function clearWorkspaceDatabaseClientCachesForTesting(): void {
+  hermesControlClientCache.clear();
+  workspacePrivateClientCache.clear();
+  workspaceCoordinatorClientCache.clear();
+}
+
 const hermesControlClientCache = new Map<string, DatabaseClientBundle>();
 
 export function createHermesControlDatabaseClient(config: HermesControlDatabaseRuntimeConfig): DatabaseClientBundle {
@@ -383,7 +432,7 @@ export function createHermesControlDatabaseClient(config: HermesControlDatabaseR
     idle_timeout: config.idleTimeoutSeconds,
     connect_timeout: config.connectTimeoutSeconds,
     prepare: config.prepare,
-    ssl: "require",
+    ssl: config.ssl ?? "require",
   });
   const db = drizzle(sql, { schema });
   return { sql, db };
@@ -393,12 +442,13 @@ export function getHermesControlDatabase(
   config?: HermesControlDatabaseRuntimeConfig
 ): PostgresJsDatabase<typeof schema> {
   const resolvedConfig = config ?? readHermesControlDatabaseConfig();
-  const cached = hermesControlClientCache.get(resolvedConfig.url);
+  const cacheKey = buildWorkspaceClientCacheKey(resolvedConfig);
+  const cached = hermesControlClientCache.get(cacheKey);
   if (cached) {
     return cached.db;
   }
   const created = createHermesControlDatabaseClient(resolvedConfig);
-  hermesControlClientCache.set(resolvedConfig.url, created);
+  hermesControlClientCache.set(cacheKey, created);
   return created.db;
 }
 
@@ -412,7 +462,7 @@ export function createWorkspacePrivateDatabaseClient(
     idle_timeout: config.idleTimeoutSeconds,
     connect_timeout: config.connectTimeoutSeconds,
     prepare: config.prepare,
-    ssl: "require",
+    ssl: config.ssl ?? "require",
   });
   const db = drizzle(sql, { schema });
   return { sql, db };
@@ -422,12 +472,13 @@ export function getWorkspacePrivateDatabase(
   config?: WorkspacePrivateDatabaseRuntimeConfig
 ): PostgresJsDatabase<typeof schema> {
   const resolvedConfig = config ?? readWorkspacePrivateDatabaseConfig();
-  const cached = workspacePrivateClientCache.get(resolvedConfig.url);
+  const cacheKey = buildWorkspaceClientCacheKey(resolvedConfig);
+  const cached = workspacePrivateClientCache.get(cacheKey);
   if (cached) {
     return cached.db;
   }
   const created = createWorkspacePrivateDatabaseClient(resolvedConfig);
-  workspacePrivateClientCache.set(resolvedConfig.url, created);
+  workspacePrivateClientCache.set(cacheKey, created);
   return created.db;
 }
 
@@ -441,7 +492,7 @@ export function createWorkspaceCoordinatorDatabaseClient(
     idle_timeout: config.idleTimeoutSeconds,
     connect_timeout: config.connectTimeoutSeconds,
     prepare: config.prepare,
-    ssl: "require",
+    ssl: config.ssl ?? "require",
   });
   const db = drizzle(sql, { schema });
   return { sql, db };
@@ -451,11 +502,12 @@ export function getWorkspaceCoordinatorDatabase(
   config?: WorkspaceCoordinatorDatabaseRuntimeConfig
 ): PostgresJsDatabase<typeof schema> {
   const resolvedConfig = config ?? readWorkspaceCoordinatorDatabaseConfig();
-  const cached = workspaceCoordinatorClientCache.get(resolvedConfig.url);
+  const cacheKey = buildWorkspaceClientCacheKey(resolvedConfig);
+  const cached = workspaceCoordinatorClientCache.get(cacheKey);
   if (cached) {
     return cached.db;
   }
   const created = createWorkspaceCoordinatorDatabaseClient(resolvedConfig);
-  workspaceCoordinatorClientCache.set(resolvedConfig.url, created);
+  workspaceCoordinatorClientCache.set(cacheKey, created);
   return created.db;
 }

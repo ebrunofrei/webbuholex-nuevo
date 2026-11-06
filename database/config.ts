@@ -1,4 +1,13 @@
 import { z } from "zod";
+import { existsSync, readFileSync } from "fs";
+
+export interface DatabaseTlsStrictOptions {
+  readonly rejectUnauthorized: true;
+  readonly ca: string;
+  readonly servername?: string | undefined;
+}
+
+export type DatabaseSslConfig = "require" | DatabaseTlsStrictOptions;
 
 export interface DatabaseRuntimeConfig {
   readonly url: string;
@@ -6,6 +15,7 @@ export interface DatabaseRuntimeConfig {
   readonly idleTimeoutSeconds: number;
   readonly connectTimeoutSeconds: number;
   readonly prepare: false;
+  readonly ssl?: DatabaseSslConfig | undefined;
 }
 
 export interface DatabaseMigrationConfig {
@@ -407,14 +417,105 @@ export function readHermesControlDatabaseConfig(
     throw new Error("hermes_control_database_configuration_invalid");
   }
 
+  const ssl = resolveDatabaseSslConfig(source, "DATABASE_HERMES_CONTROL");
+
   return {
     url: result.data,
     maxConnections: 1,
     idleTimeoutSeconds: 20,
     connectTimeoutSeconds: 5,
     prepare: false,
+    ...(ssl ? { ssl } : {}),
   };
 }
+
+export function resolveDatabaseSslConfig(
+  source: Readonly<Record<string, string | undefined>>,
+  prefix?: string
+): DatabaseSslConfig | undefined {
+  const specificCa = prefix ? source[`${prefix}_SSL_CA`] : undefined;
+  const caValue = specificCa !== undefined
+    ? specificCa
+    : (source.DATABASE_WORKSPACE_SSL_CA !== undefined
+        ? source.DATABASE_WORKSPACE_SSL_CA
+        : source.DATABASE_SSL_CA);
+
+  const specificMode = prefix ? source[`${prefix}_SSL_MODE`] : undefined;
+  const sslMode = specificMode !== undefined
+    ? specificMode
+    : (source.DATABASE_WORKSPACE_SSL_MODE !== undefined
+        ? source.DATABASE_WORKSPACE_SSL_MODE
+        : source.DATABASE_SSL_MODE);
+
+  const specificServername = prefix ? source[`${prefix}_SSL_SERVERNAME`] : undefined;
+  const servername = specificServername !== undefined
+    ? specificServername
+    : (source.DATABASE_WORKSPACE_SSL_SERVERNAME !== undefined
+        ? source.DATABASE_WORKSPACE_SSL_SERVERNAME
+        : source.DATABASE_SSL_SERVERNAME);
+
+  if (servername !== undefined) {
+    if (servername.trim().length === 0) {
+      throw new Error("database_ssl_configuration_invalid: empty servername");
+    }
+  }
+
+  if (sslMode !== undefined) {
+    const trimmedMode = sslMode.trim();
+    if (trimmedMode.length === 0) {
+      throw new Error("database_ssl_configuration_invalid: empty ssl mode");
+    }
+    if (trimmedMode !== "require" && trimmedMode !== "verify-full") {
+      throw new Error(`database_ssl_configuration_invalid: unsupported ssl mode '${trimmedMode}'`);
+    }
+  }
+
+  if (caValue !== undefined) {
+    const trimmedCa = caValue.trim();
+    if (trimmedCa.length === 0) {
+      throw new Error("database_ssl_configuration_invalid: empty CA");
+    }
+
+    let caPem: string;
+    if (trimmedCa.includes("-----BEGIN CERTIFICATE-----")) {
+      caPem = trimmedCa;
+    } else {
+      if (!existsSync(trimmedCa)) {
+        throw new Error(`database_ssl_configuration_invalid: CA file not found at '${trimmedCa}'`);
+      }
+      try {
+        caPem = readFileSync(trimmedCa, "utf8").trim();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`database_ssl_configuration_invalid: failed to read CA file '${trimmedCa}': ${msg}`);
+      }
+      if (caPem.length === 0 || !caPem.includes("-----BEGIN CERTIFICATE-----")) {
+        throw new Error(`database_ssl_configuration_invalid: CA file '${trimmedCa}' does not contain valid PEM certificate`);
+      }
+    }
+
+    return {
+      rejectUnauthorized: true,
+      ca: caPem,
+      ...(servername !== undefined ? { servername: servername.trim() } : {}),
+    };
+  }
+
+  if (sslMode?.trim() === "verify-full") {
+    throw new Error("database_ssl_configuration_invalid: verify-full mode requires CA certificate");
+  }
+
+  if (servername !== undefined) {
+    throw new Error("database_ssl_configuration_invalid: servername requires CA certificate");
+  }
+
+  if (sslMode?.trim() === "require") {
+    return "require";
+  }
+
+  return undefined;
+}
+
 export type WorkspacePrivateDatabaseRuntimeConfig = DatabaseRuntimeConfig;
 
 export function readWorkspacePrivateDatabaseConfig(
@@ -430,12 +531,15 @@ export function readWorkspacePrivateDatabaseConfig(
     throw new Error("workspace_private_database_configuration_invalid");
   }
 
+  const ssl = resolveDatabaseSslConfig(source, "DATABASE_WORKSPACE_PRIVATE");
+
   return {
     url: result.data,
     maxConnections: 1,
     idleTimeoutSeconds: 20,
     connectTimeoutSeconds: 5,
     prepare: false,
+    ...(ssl ? { ssl } : {}),
   };
 }
 export type WorkspaceCoordinatorDatabaseRuntimeConfig = DatabaseRuntimeConfig;
@@ -453,11 +557,14 @@ export function readWorkspaceCoordinatorDatabaseConfig(
     throw new Error("workspace_coordinator_database_configuration_invalid");
   }
 
+  const ssl = resolveDatabaseSslConfig(source, "DATABASE_WORKSPACE_COORDINATOR");
+
   return {
     url: result.data,
     maxConnections: 1,
     idleTimeoutSeconds: 20,
     connectTimeoutSeconds: 5,
     prepare: false,
+    ...(ssl ? { ssl } : {}),
   };
 }
