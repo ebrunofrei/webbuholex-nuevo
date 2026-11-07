@@ -1771,6 +1771,43 @@ describe("HERMES-PROD-A3.4: Quota & Operation Coordinator", () => {
       const excessiveLimit = await coordinator.findExpiredReservations(referenceNow, 101);
       expect(excessiveLimit.kind).toBe("control_unavailable");
     });
+
+    it("findExpiredReservations supports both production path (now undefined) and deterministic path (now explicit)", async () => {
+      const store = createStatefulQuotaStore();
+      const coordinator = new PostgresHermesQuotaCoordinator({
+        roleRunner: store.roleRunner,
+        atomicQuotaUpsert: store.atomicQuotaUpsert,
+        now: () => referenceNow,
+      });
+
+      // Production path: undefined now
+      const prodScan = await coordinator.findExpiredReservations(undefined, 10);
+      expect(prodScan.kind).toBe("found");
+
+      // Deterministic path: explicit now
+      const testScan = await coordinator.findExpiredReservations(referenceNow, 10);
+      expect(testScan.kind).toBe("found");
+    });
+
+    it("verifies findExpiredReservations avoids unquoted Date interpolation in SQL template chunks", () => {
+      const coordinatorFilePath = join(
+        process.cwd(),
+        "lib",
+        "hermes",
+        "control",
+        "hermes-quota-coordinator.ts"
+      );
+      const code = readFileSync(coordinatorFilePath, "utf8");
+
+      // Raw unquoted Date interpolation causes TypeError in postgres.js driver
+      expect(code).not.toContain("${concurrencyLeases.expiresAt} > ${authorityNow}");
+
+      // Production path uses PostgreSQL clock_timestamp() directly in SQL
+      expect(code).toContain("${concurrencyLeases.expiresAt} > clock_timestamp()");
+
+      // Test path uses typed ISO string cast to timestamptz
+      expect(code).toContain("::timestamptz");
+    });
   });
 
   // ============================================================

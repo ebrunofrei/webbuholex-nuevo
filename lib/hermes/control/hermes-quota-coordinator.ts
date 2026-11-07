@@ -1472,9 +1472,6 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
       const runner = this.#resolveRunner();
 
       return await runner(async (tx) => {
-        const authorityNow =
-          now !== undefined ? now : await this.#captureAuthorityNow(tx);
-
         const rows = await tx
           .select({
             operationId: analysisOperations.id,
@@ -1492,12 +1489,21 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
               eq(analysisOperations.platformCostStatus, "none"),
               isNull(analysisOperations.dispatchStartedAt),
               isNull(analysisOperations.dispatchConsumedAt),
-              lte(analysisOperations.reservedExpiresAt, authorityNow),
-              sql`NOT EXISTS (
+              now !== undefined
+                ? lte(analysisOperations.reservedExpiresAt, now)
+                : sql`${analysisOperations.reservedExpiresAt} <= clock_timestamp()`,
+              now !== undefined
+                ? sql`NOT EXISTS (
                 SELECT 1
                 FROM ${concurrencyLeases}
                 WHERE ${concurrencyLeases.operationId} = ${analysisOperations.id}
-                  AND ${concurrencyLeases.expiresAt} > ${authorityNow}
+                  AND ${concurrencyLeases.expiresAt} > ${now.toISOString()}::timestamptz
+              )`
+                : sql`NOT EXISTS (
+                SELECT 1
+                FROM ${concurrencyLeases}
+                WHERE ${concurrencyLeases.operationId} = ${analysisOperations.id}
+                  AND ${concurrencyLeases.expiresAt} > clock_timestamp()
               )`
             )
           )
