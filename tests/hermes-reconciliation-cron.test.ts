@@ -21,6 +21,8 @@ import {
 import {
   HermesPostDispatchReconciler,
   type HermesReconciliationBatchResult,
+  type HermesCombinedReconciliationResult,
+  type HermesReconciliationCronReconciler,
 } from "@/lib/hermes/control/hermes-post-dispatch-reconciler";
 import type {
   HermesQuotaCoordinator,
@@ -64,6 +66,7 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
   ): {
     reconciler: HermesPostDispatchReconciler;
     reconcilePostDispatchOrphansSpy: ReturnType<typeof vi.fn>;
+    reconcileExpiredReservationsSpy: ReturnType<typeof vi.fn>;
   } {
     const mockCoordinator: HermesQuotaCoordinator = {
       reserveOperationQuota: vi.fn(),
@@ -71,17 +74,29 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
       markPolicyPendingWithLease: vi.fn(),
       releaseReservation: vi.fn(),
       expireReservation: vi.fn(),
-      findExpiredReservations: vi.fn(),
+      findExpiredReservations: vi.fn().mockResolvedValue({ kind: "found", records: [] }),
       reconcileOutcomeUnknownIfLeaseExpired: vi.fn(),
-      findPostDispatchOrphanCandidates: vi.fn(),
+      findPostDispatchOrphanCandidates: vi.fn().mockResolvedValue({ kind: "found", records: [] }),
     };
 
     const reconciler = new HermesPostDispatchReconciler({ quotaCoordinator: mockCoordinator });
     const reconcilePostDispatchOrphansSpy = vi
       .spyOn(reconciler, "reconcilePostDispatchOrphans")
       .mockResolvedValue(batchResult);
+    const reconcileExpiredReservationsSpy = vi
+      .spyOn(reconciler, "reconcileExpiredReservations")
+      .mockResolvedValue({
+        kind: "completed",
+        scanned: 0,
+        reconciled: 0,
+        alreadyFinalized: 0,
+        leaseStillActive: 0,
+        invalidState: 0,
+        notFound: 0,
+        controlUnavailable: 0,
+      });
 
-    return { reconciler, reconcilePostDispatchOrphansSpy };
+    return { reconciler, reconcilePostDispatchOrphansSpy, reconcileExpiredReservationsSpy };
   }
 
   // ============================================================
@@ -436,11 +451,11 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
     });
 
     it("9. unexpected throw -> sanitized 500", async () => {
-      const mockReconciler = {
-        reconcilePostDispatchOrphans: vi.fn().mockRejectedValue(
+      const mockReconciler: HermesReconciliationCronReconciler = {
+        reconcileAll: vi.fn().mockRejectedValue(
           new Error("FATAL_SECRET_CONNECTION_CRASH_postgresql://user:pass@db:5432")
         ),
-      } as unknown as HermesPostDispatchReconciler;
+      };
 
       const req = new Request(TEST_URL, {
         headers: { authorization: `Bearer ${TEST_SECRET}` },
@@ -605,22 +620,33 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
   describe("7. Repeated and Concurrent Cron Invocations", () => {
     it("18. repeated cron runs on same reconciler execute safely with zero second mutation", async () => {
       let callCount = 0;
-      const mockReconciler = {
-        reconcilePostDispatchOrphans: vi.fn(async (): Promise<HermesReconciliationBatchResult> => {
+      const mockReconciler: HermesReconciliationCronReconciler = {
+        reconcileAll: vi.fn(async (): Promise<HermesCombinedReconciliationResult> => {
           callCount++;
-          if (callCount === 1) {
-            return {
-              kind: "completed",
-              scanned: 1,
-              reconciled: 1,
-              alreadyFinalized: 0,
-              leaseStillActive: 0,
-              invalidState: 0,
-              notFound: 0,
-              controlUnavailable: 0,
-            };
-          }
-          return {
+          const postDispatch: HermesReconciliationBatchResult =
+            callCount === 1
+              ? {
+                  kind: "completed",
+                  scanned: 1,
+                  reconciled: 1,
+                  alreadyFinalized: 0,
+                  leaseStillActive: 0,
+                  invalidState: 0,
+                  notFound: 0,
+                  controlUnavailable: 0,
+                }
+              : {
+                  kind: "completed",
+                  scanned: 0,
+                  reconciled: 0,
+                  alreadyFinalized: 0,
+                  leaseStillActive: 0,
+                  invalidState: 0,
+                  notFound: 0,
+                  controlUnavailable: 0,
+                };
+
+          const expiredReservations: HermesReconciliationBatchResult = {
             kind: "completed",
             scanned: 0,
             reconciled: 0,
@@ -630,8 +656,21 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
             notFound: 0,
             controlUnavailable: 0,
           };
+
+          return {
+            kind: "completed",
+            scanned: postDispatch.scanned,
+            reconciled: postDispatch.reconciled,
+            alreadyFinalized: postDispatch.alreadyFinalized,
+            leaseStillActive: postDispatch.leaseStillActive,
+            invalidState: postDispatch.invalidState,
+            notFound: postDispatch.notFound,
+            controlUnavailable: 0,
+            postDispatch,
+            expiredReservations,
+          };
         }),
-      } as unknown as HermesPostDispatchReconciler;
+      };
 
       const env = {
         HERMES_RECONCILIATION_CRON_SECRET: TEST_SECRET,
@@ -658,12 +697,23 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
       const json2 = (await res2.json()) as Record<string, unknown>;
       expect(json2.reconciled).toBe(0);
 
-      expect(mockReconciler.reconcilePostDispatchOrphans).toHaveBeenCalledTimes(2);
+      expect(mockReconciler.reconcileAll).toHaveBeenCalledTimes(2);
     });
 
     it("19. concurrent cron runs complete safely without unhandled conflicts", async () => {
-      const mockReconciler = {
-        reconcilePostDispatchOrphans: vi.fn(async (): Promise<HermesReconciliationBatchResult> => {
+      const mockBatch: HermesReconciliationBatchResult = {
+        kind: "completed",
+        scanned: 1,
+        reconciled: 1,
+        alreadyFinalized: 0,
+        leaseStillActive: 0,
+        invalidState: 0,
+        notFound: 0,
+        controlUnavailable: 0,
+      };
+
+      const mockReconciler: HermesReconciliationCronReconciler = {
+        reconcileAll: vi.fn(async (): Promise<HermesCombinedReconciliationResult> => {
           return {
             kind: "completed",
             scanned: 1,
@@ -673,9 +723,20 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
             invalidState: 0,
             notFound: 0,
             controlUnavailable: 0,
+            postDispatch: mockBatch,
+            expiredReservations: {
+              kind: "completed",
+              scanned: 0,
+              reconciled: 0,
+              alreadyFinalized: 0,
+              leaseStillActive: 0,
+              invalidState: 0,
+              notFound: 0,
+              controlUnavailable: 0,
+            },
           };
         }),
-      } as unknown as HermesPostDispatchReconciler;
+      };
 
       const env = {
         HERMES_RECONCILIATION_CRON_SECRET: TEST_SECRET,
@@ -692,6 +753,98 @@ describe("HERMES-PROD-A3.7D: Reconciliation Cron Host", () => {
 
       expect(res1.status).toBe(200);
       expect(res2.status).toBe(200);
+    });
+
+    it("20. Cron invoca los dos recorridos (postDispatch y expiredReservations) y agrega sus métricas", async () => {
+      const { reconciler, reconcilePostDispatchOrphansSpy, reconcileExpiredReservationsSpy } =
+        createMockReconciler({
+          kind: "completed",
+          scanned: 3,
+          reconciled: 2,
+          alreadyFinalized: 1,
+          leaseStillActive: 0,
+          invalidState: 0,
+          notFound: 0,
+          controlUnavailable: 0,
+        });
+
+      reconcileExpiredReservationsSpy.mockResolvedValueOnce({
+        kind: "completed",
+        scanned: 5,
+        reconciled: 4,
+        alreadyFinalized: 1,
+        leaseStillActive: 0,
+        invalidState: 0,
+        notFound: 0,
+        controlUnavailable: 0,
+      });
+
+      const env = {
+        HERMES_RECONCILIATION_CRON_SECRET: TEST_SECRET,
+        HERMES_RECONCILIATION_CRON_ENABLED: "true",
+      };
+
+      const req = new Request(TEST_URL, { headers: { authorization: `Bearer ${TEST_SECRET}` } });
+      const res = await handleHermesReconciliationCronGet(req, {
+        reconcilerFactory: () => reconciler,
+        env,
+      });
+
+      expect(res.status).toBe(200);
+      expect(reconcilePostDispatchOrphansSpy).toHaveBeenCalledTimes(1);
+      expect(reconcileExpiredReservationsSpy).toHaveBeenCalledTimes(1);
+
+      const json = (await res.json()) as Record<string, unknown>;
+      // Aggregated totals: 3 + 5 = 8 scanned, 2 + 4 = 6 reconciled, 1 + 1 = 2 alreadyFinalized
+      expect(json.status).toBe("COMPLETED");
+      expect(json.scanned).toBe(8);
+      expect(json.reconciled).toBe(6);
+      expect(json.alreadyFinalized).toBe(2);
+    });
+
+    it("21. Error de control en expiredReservations detiene el cron y retorna 503 fail-closed", async () => {
+      const { reconciler, reconcilePostDispatchOrphansSpy, reconcileExpiredReservationsSpy } =
+        createMockReconciler({
+          kind: "completed",
+          scanned: 2,
+          reconciled: 1,
+          alreadyFinalized: 1,
+          leaseStillActive: 0,
+          invalidState: 0,
+          notFound: 0,
+          controlUnavailable: 0,
+        });
+
+      reconcileExpiredReservationsSpy.mockResolvedValueOnce({
+        kind: "control_unavailable",
+        reason: "usage_control_unavailable",
+        scanned: 1,
+        reconciled: 0,
+        alreadyFinalized: 0,
+        leaseStillActive: 0,
+        invalidState: 0,
+        notFound: 0,
+        controlUnavailable: 1,
+      });
+
+      const env = {
+        HERMES_RECONCILIATION_CRON_SECRET: TEST_SECRET,
+        HERMES_RECONCILIATION_CRON_ENABLED: "true",
+      };
+
+      const req = new Request(TEST_URL, { headers: { authorization: `Bearer ${TEST_SECRET}` } });
+      const res = await handleHermesReconciliationCronGet(req, {
+        reconcilerFactory: () => reconciler,
+        env,
+      });
+
+      expect(res.status).toBe(503);
+      expect(reconcilePostDispatchOrphansSpy).toHaveBeenCalledTimes(1);
+      expect(reconcileExpiredReservationsSpy).toHaveBeenCalledTimes(1);
+
+      const json = (await res.json()) as Record<string, unknown>;
+      expect(json.error).toBe("Service Unavailable");
+      expect(json.reason).toBe("usage_control_unavailable");
     });
   });
 });

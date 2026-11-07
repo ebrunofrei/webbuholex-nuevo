@@ -21,10 +21,10 @@ import {
 import {
   createHermesPostDispatchReconciler,
 } from "./hermes-reconciliation-cron-host";
-import type { HermesPostDispatchReconciler } from "./hermes-post-dispatch-reconciler";
+import type { HermesReconciliationCronReconciler } from "./hermes-post-dispatch-reconciler";
 
 export interface HermesReconciliationCronRouteDependencies {
-  readonly reconcilerFactory?: () => HermesPostDispatchReconciler;
+  readonly reconcilerFactory?: () => HermesReconciliationCronReconciler;
   readonly logger?: HermesReconciliationCronLogger;
   readonly env?: Partial<NodeJS.ProcessEnv>;
 }
@@ -79,7 +79,7 @@ export async function handleHermesReconciliationCronGet(
 
     const factory = deps?.reconcilerFactory ?? createHermesPostDispatchReconciler;
     const reconciler = factory();
-    const result = await reconciler.reconcilePostDispatchOrphans();
+    const result = await reconciler.reconcileAll();
 
     if (result.kind === "completed") {
       logger.log({

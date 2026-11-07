@@ -380,6 +380,10 @@ export type HermesFinalizationResult =
       readonly reservedExpiresAt: Date;
     }
   | {
+      readonly kind: "lease_still_active";
+      readonly operationId: string;
+    }
+  | {
       readonly kind: "not_found";
       readonly operationId: string;
     }
@@ -1267,20 +1271,18 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
     operationId: string,
     now?: Date
   ): Promise<HermesFinalizationResult> {
-    let referenceNow: Date;
-    try {
-      referenceNow = now ?? this.#now();
-    } catch {
-      return { kind: "control_unavailable", reason: "usage_control_unavailable" };
-    }
-
-    if (!(referenceNow instanceof Date) || Number.isNaN(referenceNow.getTime())) {
-      return { kind: "control_unavailable", reason: "usage_control_unavailable" };
+    let referenceNow: Date | undefined;
+    if (now !== undefined) {
+      if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+        return { kind: "control_unavailable", reason: "usage_control_unavailable" };
+      }
+      referenceNow = now;
     }
 
     if (this.#deps.handler?.expireReservation) {
       try {
-        return await this.#deps.handler.expireReservation(operationId, referenceNow);
+        const fallbackNow = referenceNow ?? this.#now();
+        return await this.#deps.handler.expireReservation(operationId, fallbackNow);
       } catch {
         return { kind: "control_unavailable", reason: "usage_control_unavailable" };
       }
@@ -1307,7 +1309,11 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
           };
         }
 
-        if (op.status !== "reserved" || op.userQuotaStatus !== "reserved") {
+        if (
+          op.status !== "reserved" ||
+          op.userQuotaStatus !== "reserved" ||
+          op.platformCostStatus !== "none"
+        ) {
           return {
             kind: "invalid_state",
             operationId,
@@ -1316,12 +1322,31 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
           };
         }
 
-        if (op.reservedExpiresAt.getTime() > referenceNow.getTime()) {
+        if (op.dispatchStartedAt !== null || op.dispatchConsumedAt !== null) {
+          return {
+            kind: "invalid_state",
+            operationId,
+            currentStatus: op.status,
+            currentUserQuotaStatus: op.userQuotaStatus,
+          };
+        }
+
+        // Capture authoritative database wall-clock inside transaction after row lock
+        const authorityNow =
+          referenceNow !== undefined ? referenceNow : await this.#captureAuthorityNow(tx);
+
+        if (op.reservedExpiresAt.getTime() > authorityNow.getTime()) {
           return {
             kind: "not_expired",
             operationId,
             reservedExpiresAt: op.reservedExpiresAt,
           };
+        }
+
+        // Check no active lease exists at authorityNow
+        const activeLease = await this.#findActiveLease(tx, operationId, authorityNow);
+        if (activeLease) {
+          return { kind: "lease_still_active", operationId };
         }
 
         if (!canTransitionOperationStatus(op.status, "expired_before_dispatch")) {
@@ -1334,7 +1359,17 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
         }
 
         assertValidOperationStatusCombination("expired_before_dispatch", "none", "released");
-        const transitionAt = referenceNow;
+        const transitionAt = authorityNow;
+
+        // Clean up only legitimately expired lease rows before mutating quota
+        await tx
+          .delete(concurrencyLeases)
+          .where(
+            and(
+              eq(concurrencyLeases.operationId, operationId),
+              lte(concurrencyLeases.expiresAt, authorityNow)
+            )
+          );
 
         // Aggregate mutation: reserved_units -= units
         const quotaUpdated = await tx
@@ -1371,7 +1406,9 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
               eq(analysisOperations.id, operationId),
               eq(analysisOperations.status, "reserved"),
               eq(analysisOperations.userQuotaStatus, "reserved"),
-              eq(analysisOperations.platformCostStatus, "none")
+              eq(analysisOperations.platformCostStatus, "none"),
+              isNull(analysisOperations.dispatchStartedAt),
+              isNull(analysisOperations.dispatchConsumedAt)
             )
           )
           .returning({ id: analysisOperations.id });
@@ -1406,15 +1443,10 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
     now?: Date,
     limit?: number
   ): Promise<HermesExpiredReservationScanResult> {
-    let referenceNow: Date;
-    try {
-      referenceNow = now ?? this.#now();
-    } catch {
-      return { kind: "control_unavailable", reason: "usage_control_unavailable" };
-    }
-
-    if (!(referenceNow instanceof Date) || Number.isNaN(referenceNow.getTime())) {
-      return { kind: "control_unavailable", reason: "usage_control_unavailable" };
+    if (now !== undefined) {
+      if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+        return { kind: "control_unavailable", reason: "usage_control_unavailable" };
+      }
     }
 
     const resolvedLimit = limit === undefined ? 50 : limit;
@@ -1429,7 +1461,8 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
 
     if (this.#deps.handler?.findExpiredReservations) {
       try {
-        return await this.#deps.handler.findExpiredReservations(referenceNow, resolvedLimit);
+        const fallbackNow = now ?? this.#now();
+        return await this.#deps.handler.findExpiredReservations(fallbackNow, resolvedLimit);
       } catch {
         return { kind: "control_unavailable", reason: "usage_control_unavailable" };
       }
@@ -1439,6 +1472,9 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
       const runner = this.#resolveRunner();
 
       return await runner(async (tx) => {
+        const authorityNow =
+          now !== undefined ? now : await this.#captureAuthorityNow(tx);
+
         const rows = await tx
           .select({
             operationId: analysisOperations.id,
@@ -1453,7 +1489,16 @@ export class PostgresHermesQuotaCoordinator implements HermesQuotaCoordinator {
             and(
               eq(analysisOperations.status, "reserved"),
               eq(analysisOperations.userQuotaStatus, "reserved"),
-              lte(analysisOperations.reservedExpiresAt, referenceNow)
+              eq(analysisOperations.platformCostStatus, "none"),
+              isNull(analysisOperations.dispatchStartedAt),
+              isNull(analysisOperations.dispatchConsumedAt),
+              lte(analysisOperations.reservedExpiresAt, authorityNow),
+              sql`NOT EXISTS (
+                SELECT 1
+                FROM ${concurrencyLeases}
+                WHERE ${concurrencyLeases.operationId} = ${analysisOperations.id}
+                  AND ${concurrencyLeases.expiresAt} > ${authorityNow}
+              )`
             )
           )
           .orderBy(analysisOperations.reservedExpiresAt)
