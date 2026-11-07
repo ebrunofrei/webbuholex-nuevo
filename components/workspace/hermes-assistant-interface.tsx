@@ -93,11 +93,16 @@ export function HermesAssistantInterface() {
     generation: 0,
   });
 
+  const loadConversationsSeqRef = useRef<number>(0);
+  const loadMessagesSeqRef = useRef<number>(0);
+
   const pendingConversationsRef = useRef<Set<string>>(new Set());
   const draftsByConversationRef = useRef<Map<string, string>>(new Map());
   const idempotencyKeysByConversationRef = useRef<Map<string, string>>(new Map());
   const pendingRetriesByConversationRef = useRef<Map<string, PendingRetryEntry>>(new Map());
   const dispatchErrorsByConversationRef = useRef<Map<string, DispatchErrorEntry>>(new Map());
+  const pendingCreatedConversationsRef = useRef<Map<string, WorkspaceConversationSummaryDto>>(new Map());
+  const optimisticMessagesByConversationRef = useRef<Map<string, Map<string, DecryptedWorkspaceMessageDto>>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -134,40 +139,56 @@ export function HermesAssistantInterface() {
   const loadConversations = useCallback(async () => {
     const targetScope = scopeKind;
     const targetProjectId = selectedProjectId;
-    const originGen = selectionRef.current.generation;
+    const fetchSeq = ++loadConversationsSeqRef.current;
 
     if (targetScope === "general") {
       const res = await fetchHermesConversations({ scopeKind: "general" }, { limit: 50 });
       if (!mountedRef.current) return;
       if (
-        selectionRef.current.scopeKind !== "general" ||
-        selectionRef.current.generation !== originGen
+        fetchSeq !== loadConversationsSeqRef.current ||
+        selectionRef.current.scopeKind !== "general"
       ) {
         return;
       }
       if (res.ok) {
-        setConversations(res.data.items);
-        if (res.data.items.length > 0) {
+        for (const item of res.data.items) {
+          pendingCreatedConversationsRef.current.delete(item.id);
+        }
+
+        const incomingIds = new Set(res.data.items.map((c) => c.id));
+        const pendingLocals = Array.from(pendingCreatedConversationsRef.current.values()).filter(
+          (c) =>
+            c.scopeKind === "general" &&
+            c.projectId === null &&
+            !incomingIds.has(c.id)
+        );
+
+        setConversations([...pendingLocals, ...res.data.items]);
+
+        if (res.data.items.length > 0 || pendingLocals.length > 0) {
+          const firstId = pendingLocals[0]?.id ?? res.data.items[0]?.id ?? null;
           setSelectedConversationId((prev) => {
-            if (prev && res.data.items.some((c) => c.id === prev)) {
+            if (prev && (incomingIds.has(prev) || pendingLocals.some((c) => c.id === prev))) {
               return prev;
-            }
-            const firstId = res.data.items[0]?.id ?? null;
-            if (firstId) {
-              const currentConvId = selectionRef.current.conversationId;
-              selectionRef.current = {
-                ...selectionRef.current,
-                conversationId: firstId,
-                generation:
-                  currentConvId !== firstId
-                    ? selectionRef.current.generation + 1
-                    : selectionRef.current.generation,
-              };
             }
             return firstId;
           });
+          const activeId = selectionRef.current.conversationId;
+          if (
+            !activeId ||
+            (!incomingIds.has(activeId) && !pendingLocals.some((c) => c.id === activeId))
+          ) {
+            selectionRef.current = {
+              ...selectionRef.current,
+              conversationId: firstId,
+            };
+          }
         } else {
           setSelectedConversationId(null);
+          selectionRef.current = {
+            ...selectionRef.current,
+            conversationId: null,
+          };
         }
       }
     } else {
@@ -182,35 +203,51 @@ export function HermesAssistantInterface() {
       );
       if (!mountedRef.current) return;
       if (
+        fetchSeq !== loadConversationsSeqRef.current ||
         selectionRef.current.scopeKind !== "project" ||
-        selectionRef.current.projectId !== targetProjectId ||
-        selectionRef.current.generation !== originGen
+        selectionRef.current.projectId !== targetProjectId
       ) {
         return;
       }
       if (res.ok) {
-        setConversations(res.data.items);
-        if (res.data.items.length > 0) {
+        for (const item of res.data.items) {
+          pendingCreatedConversationsRef.current.delete(item.id);
+        }
+
+        const incomingIds = new Set(res.data.items.map((c) => c.id));
+        const pendingLocals = Array.from(pendingCreatedConversationsRef.current.values()).filter(
+          (c) =>
+            c.scopeKind === "project" &&
+            c.projectId === targetProjectId &&
+            !incomingIds.has(c.id)
+        );
+
+        setConversations([...pendingLocals, ...res.data.items]);
+
+        if (res.data.items.length > 0 || pendingLocals.length > 0) {
+          const firstId = pendingLocals[0]?.id ?? res.data.items[0]?.id ?? null;
           setSelectedConversationId((prev) => {
-            if (prev && res.data.items.some((c) => c.id === prev)) {
+            if (prev && (incomingIds.has(prev) || pendingLocals.some((c) => c.id === prev))) {
               return prev;
-            }
-            const firstId = res.data.items[0]?.id ?? null;
-            if (firstId) {
-              const currentConvId = selectionRef.current.conversationId;
-              selectionRef.current = {
-                ...selectionRef.current,
-                conversationId: firstId,
-                generation:
-                  currentConvId !== firstId
-                    ? selectionRef.current.generation + 1
-                    : selectionRef.current.generation,
-              };
             }
             return firstId;
           });
+          const activeId = selectionRef.current.conversationId;
+          if (
+            !activeId ||
+            (!incomingIds.has(activeId) && !pendingLocals.some((c) => c.id === activeId))
+          ) {
+            selectionRef.current = {
+              ...selectionRef.current,
+              conversationId: firstId,
+            };
+          }
         } else {
           setSelectedConversationId(null);
+          selectionRef.current = {
+            ...selectionRef.current,
+            conversationId: null,
+          };
         }
       }
     }
@@ -239,9 +276,9 @@ export function HermesAssistantInterface() {
 
     let active = true;
     const targetConversationId = selectedConversationId;
-    const originGen = selectionRef.current.generation;
-    const originScope = selectionRef.current.scopeKind;
-    const originProjectId = selectionRef.current.projectId;
+    const fetchSeq = ++loadMessagesSeqRef.current;
+    const targetScope = selectionRef.current.scopeKind;
+    const targetProjectId = selectionRef.current.projectId;
 
     async function loadMessages() {
       if (!targetConversationId) return;
@@ -251,15 +288,28 @@ export function HermesAssistantInterface() {
       });
       if (!active || !mountedRef.current) return;
       if (
-        selectionRef.current.generation !== originGen ||
-        selectionRef.current.scopeKind !== originScope ||
-        selectionRef.current.projectId !== originProjectId ||
-        selectionRef.current.conversationId !== targetConversationId
+        fetchSeq !== loadMessagesSeqRef.current ||
+        selectionRef.current.conversationId !== targetConversationId ||
+        selectionRef.current.scopeKind !== targetScope ||
+        selectionRef.current.projectId !== targetProjectId
       ) {
         return;
       }
       if (res.ok) {
-        setMessages(res.data.items);
+        const optimisticMap = optimisticMessagesByConversationRef.current.get(targetConversationId);
+        if (optimisticMap) {
+          for (const item of res.data.items) {
+            optimisticMap.delete(item.id);
+          }
+        }
+        const pendingOptimistic = optimisticMap ? Array.from(optimisticMap.values()) : [];
+        const incomingIds = new Set(res.data.items.map((m) => m.id));
+        const unconfirmedOptimistic = pendingOptimistic.filter((m) => !incomingIds.has(m.id));
+
+        const merged = [...res.data.items, ...unconfirmedOptimistic].sort(
+          (a, b) => a.turnSequence - b.turnSequence
+        );
+        setMessages(merged);
         setHasMoreMessages(res.data.hasMore);
         setOlderMessagesCursor(res.data.nextCursor);
       }
@@ -329,6 +379,10 @@ export function HermesAssistantInterface() {
     idempotencyKeysByConversationRef.current.clear();
     pendingRetriesByConversationRef.current.clear();
     dispatchErrorsByConversationRef.current.clear();
+    optimisticMessagesByConversationRef.current.clear();
+
+    loadConversationsSeqRef.current++;
+    loadMessagesSeqRef.current++;
 
     const nextProjectId =
       newScope === "project"
@@ -369,6 +423,10 @@ export function HermesAssistantInterface() {
     idempotencyKeysByConversationRef.current.clear();
     pendingRetriesByConversationRef.current.clear();
     dispatchErrorsByConversationRef.current.clear();
+    optimisticMessagesByConversationRef.current.clear();
+
+    loadConversationsSeqRef.current++;
+    loadMessagesSeqRef.current++;
 
     const nextGen = selectionRef.current.generation + 1;
     selectionRef.current = {
@@ -412,6 +470,11 @@ export function HermesAssistantInterface() {
     setSelectedConversationId(convId);
     setReplayNotice(false);
 
+    // Reset messages thread state immediately on conversation switch to prevent cross-conversation leakage
+    setMessages([]);
+    setHasMoreMessages(false);
+    setOlderMessagesCursor(null);
+
     // Restore draft and key for the newly selected conversation
     const targetDraft = draftsByConversationRef.current.get(convId) ?? "";
     const pendingRetry = pendingRetriesByConversationRef.current.get(convId);
@@ -440,19 +503,22 @@ export function HermesAssistantInterface() {
     if (trimmed.length === 0) return;
 
     const originScope = scopeKind;
-    const originGen = selectionRef.current.generation;
 
     setCreatingProjectLoading(true);
     const res = await createHermesProject({ name: trimmed });
     if (!mountedRef.current) return;
 
     if (res.ok) {
-      if (
-        selectionRef.current.generation === originGen &&
-        selectionRef.current.scopeKind === originScope
-      ) {
-        setProjects((prev) => [res.data.project, ...prev]);
+      if (selectionRef.current.scopeKind === originScope) {
+        setProjects((prev) => [res.data.project, ...prev.filter((p) => p.id !== res.data.project.id)]);
         setSelectedProjectId(res.data.project.id);
+        const nextGen = selectionRef.current.generation + 1;
+        selectionRef.current = {
+          scopeKind: "project",
+          projectId: res.data.project.id,
+          conversationId: null,
+          generation: nextGen,
+        };
         setNewProjectName("");
         setIsCreatingProject(false);
       }
@@ -468,8 +534,7 @@ export function HermesAssistantInterface() {
     setCreatingConversationLoading(true);
 
     const originScope = scopeKind;
-    const originProjectId = selectedProjectId;
-    const originGen = selectionRef.current.generation;
+    const originProjectId = scopeKind === "project" ? selectedProjectId : null;
 
     // Save draft of current conversation before creating a new one
     if (selectedConversationId) {
@@ -490,11 +555,11 @@ export function HermesAssistantInterface() {
     if (res.ok) {
       // Guard: Ensure user has not switched scope or project during creation
       if (
-        selectionRef.current.generation === originGen &&
         selectionRef.current.scopeKind === originScope &&
         selectionRef.current.projectId === originProjectId
       ) {
         const newConv = res.data.conversation;
+        pendingCreatedConversationsRef.current.set(newConv.id, newConv);
         const nextGen = selectionRef.current.generation + 1;
         selectionRef.current = {
           scopeKind: originScope,
@@ -509,7 +574,7 @@ export function HermesAssistantInterface() {
         pendingRetriesByConversationRef.current.delete(newConv.id);
         dispatchErrorsByConversationRef.current.delete(newConv.id);
 
-        setConversations((prev) => [newConv, ...prev]);
+        setConversations((prev) => [newConv, ...prev.filter((c) => c.id !== newConv.id)]);
         setSelectedConversationId(newConv.id);
         setMessages([]);
         setInputText("");
@@ -534,7 +599,6 @@ export function HermesAssistantInterface() {
     const originScopeKind = scopeKind;
     const originProjectId = scopeKind === "project" ? selectedProjectId : null;
     const originConversationId = selectedConversationId;
-    const originGeneration = selectionRef.current.generation;
 
     // Check if there is an uncertain retry entry for this conversation
     const pendingRetry = pendingRetriesByConversationRef.current.get(originConversationId);
@@ -572,7 +636,6 @@ export function HermesAssistantInterface() {
     if (!mountedRef.current) return;
 
     const isCurrentSelection =
-      selectionRef.current.generation === originGeneration &&
       selectionRef.current.conversationId === originConversationId &&
       selectionRef.current.scopeKind === originScopeKind &&
       selectionRef.current.projectId === originProjectId;
@@ -590,31 +653,48 @@ export function HermesAssistantInterface() {
     if (res.ok) {
       const data = res.data;
 
-      // Successful dispatch clears any pending retry or error for this conversation
+      // Risk 3: Only delete saved draft if it exactly matches the dispatched message text
+      const savedDraft = draftsByConversationRef.current.get(originConversationId);
+      if (savedDraft !== undefined && savedDraft.trim() === trimmedMessage) {
+        draftsByConversationRef.current.delete(originConversationId);
+      }
+
       pendingRetriesByConversationRef.current.delete(originConversationId);
       dispatchErrorsByConversationRef.current.delete(originConversationId);
+
+      const freshKey = generateClientUuid();
+      idempotencyKeysByConversationRef.current.set(originConversationId, freshKey);
+
+      const newUserMsg: DecryptedWorkspaceUserMessageDto = {
+        id: data.userMessageId,
+        turnSequence: data.userTurnSequence,
+        messageRole: "user",
+        content: trimmedMessage,
+        createdAt: data.completedAt,
+      };
+
+      const newAssistantMsg: DecryptedWorkspaceAssistantMessageDto = {
+        id: data.assistantMessageId,
+        turnSequence: data.assistantTurnSequence,
+        messageRole: "assistant",
+        content: data.response.assistantText,
+        response: data.response,
+        createdAt: data.completedAt,
+      };
+
+      // Store in optimistic tracking for originConversationId
+      let optimisticMap = optimisticMessagesByConversationRef.current.get(originConversationId);
+      if (!optimisticMap) {
+        optimisticMap = new Map();
+        optimisticMessagesByConversationRef.current.set(originConversationId, optimisticMap);
+      }
+      optimisticMap.set(newUserMsg.id, newUserMsg);
+      optimisticMap.set(newAssistantMsg.id, newAssistantMsg);
 
       if (isCurrentSelection) {
         if (data.isReplay) {
           setReplayNotice(true);
         }
-
-        const newUserMsg: DecryptedWorkspaceUserMessageDto = {
-          id: data.userMessageId,
-          turnSequence: data.userTurnSequence,
-          messageRole: "user",
-          content: trimmedMessage,
-          createdAt: data.completedAt,
-        };
-
-        const newAssistantMsg: DecryptedWorkspaceAssistantMessageDto = {
-          id: data.assistantMessageId,
-          turnSequence: data.assistantTurnSequence,
-          messageRole: "assistant",
-          content: data.response.assistantText,
-          response: data.response,
-          createdAt: data.completedAt,
-        };
 
         setMessages((prev) => {
           const idSet = new Set(prev.map((m) => m.id));
@@ -625,43 +705,11 @@ export function HermesAssistantInterface() {
           if (!idSet.has(newAssistantMsg.id)) {
             next.push(newAssistantMsg);
           }
-          return next;
+          return next.sort((a, b) => a.turnSequence - b.turnSequence);
         });
 
-        const freshKey = generateClientUuid();
-        setInputText("");
+        setInputText((prev) => (prev.trim() === trimmedMessage ? "" : prev));
         setCurrentIdempotencyKey(freshKey);
-        draftsByConversationRef.current.delete(originConversationId);
-        idempotencyKeysByConversationRef.current.set(originConversationId, freshKey);
-      } else {
-        // Late response when user is on a different context:
-        // Clear saved draft for the origin conversation so returning doesn't show old draft
-        draftsByConversationRef.current.delete(originConversationId);
-        idempotencyKeysByConversationRef.current.set(originConversationId, generateClientUuid());
-
-        // If user returned to origin conversation while in flight (matching conversation/scope/project)
-        if (
-          selectionRef.current.conversationId === originConversationId &&
-          selectionRef.current.scopeKind === originScopeKind &&
-          selectionRef.current.projectId === originProjectId
-        ) {
-          const reloadGen = selectionRef.current.generation;
-          // Rule 8: Al regresar a la conversación original, recuperar su estado persistido.
-          void fetchHermesMessages(originConversationId, { limit: 50, direction: "asc" }).then((fetchRes) => {
-            if (
-              mountedRef.current &&
-              selectionRef.current.generation === reloadGen &&
-              selectionRef.current.conversationId === originConversationId &&
-              selectionRef.current.scopeKind === originScopeKind &&
-              selectionRef.current.projectId === originProjectId &&
-              fetchRes.ok
-            ) {
-              setMessages(fetchRes.data.items);
-              setHasMoreMessages(fetchRes.data.hasMore);
-              setOlderMessagesCursor(fetchRes.data.nextCursor);
-            }
-          });
-        }
       }
     } else {
       // Failed dispatch
