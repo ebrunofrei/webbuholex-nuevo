@@ -193,7 +193,8 @@ describe("EVII-01B.3F — Exposición Autenticada del Motor Conversacional Herme
   // =========================================================================
   describe("I. Configuración y Prevuelo Arquitectónico", () => {
     it("valida configuración estrictamente desde el entorno", () => {
-      const validEnv = {
+      const validEnv: Partial<NodeJS.ProcessEnv> = {
+        NODE_ENV: "development",
         WORKSPACE_MESSAGE_ENCRYPTION_KEY:
           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         WORKSPACE_MESSAGE_KEY_VERSION: "v1",
@@ -205,6 +206,9 @@ describe("EVII-01B.3F — Exposición Autenticada del Motor Conversacional Herme
           "postgresql://workspace_coordinator_login:secret@localhost:5432/buholex_test",
         DATABASE_HERMES_CONTROL_URL:
           "postgresql://hermes_control_login:secret@localhost:5432/buholex_test",
+        DATABASE_WORKSPACE_PRIVATE_URL:
+          "postgresql://workspace_private_login:secret@localhost:5432/buholex_test",
+        WORKSPACE_CONVERSATION_PROVIDER: "simulated",
       };
 
       const config = readWorkspaceConversationConfig(validEnv);

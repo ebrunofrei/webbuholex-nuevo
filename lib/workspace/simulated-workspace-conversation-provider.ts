@@ -20,6 +20,9 @@ import {
   isWorkspaceConversationProviderPayload,
 } from "./workspace-conversation-orchestrator-types";
 
+export const SIMULATED_WORKSPACE_RESPONSE_MARKER =
+  "[SIMULADOR LOCAL BÚHOLEX — SIN ANÁLISIS JURÍDICO REAL]" as const;
+
 export type SimulatedProviderMode =
   | "success"
   | "timeout"
@@ -109,9 +112,9 @@ export class SimulatedWorkspaceConversationProvider
       throw new Error("simulated_provider_unhandled_crash");
     }
 
-    let defaultText = "Respuesta simulada legal para la consulta.";
+    let defaultText = `${SIMULATED_WORKSPACE_RESPONSE_MARKER}\nRespuesta simulada legal para la consulta.`;
     if (isWorkspaceConversationProviderPayload(request.payload)) {
-      defaultText = `Respuesta simulada para: ${request.payload.currentMessage.content}`;
+      defaultText = `${SIMULATED_WORKSPACE_RESPONSE_MARKER}\nRespuesta simulada para: ${request.payload.currentMessage.content}`;
     }
 
     const resolvedText = this.#responseText ?? defaultText;

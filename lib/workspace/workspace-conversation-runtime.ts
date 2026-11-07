@@ -43,6 +43,9 @@ import {
 import { PostgresHermesQuotaCoordinator } from "@/lib/hermes/control/hermes-quota-coordinator";
 import {
   readWorkspaceConversationConfig,
+  readWorkspaceConversationManagementConfig,
+  resolveWorkspaceConversationProviderPolicy,
+  WorkspaceConversationConfigError,
   type WorkspaceConversationConfig,
 } from "./workspace-conversation-config";
 import type {
@@ -107,6 +110,36 @@ export function createWorkspaceConversationRuntime(
 ): WorkspaceConversationRuntime {
   const env = dependencies.env ?? process.env;
 
+  const nodeEnv = env.NODE_ENV?.trim().toLowerCase();
+  const appEnv = env.APP_ENV?.trim().toLowerCase();
+  const vercelEnv = env.VERCEL_ENV?.trim().toLowerCase();
+
+  const isDeployedPublic =
+    nodeEnv === "production" ||
+    appEnv === "production" ||
+    appEnv === "staging" ||
+    vercelEnv === "production" ||
+    vercelEnv === "preview";
+
+  if (isDeployedPublic) {
+    if (dependencies.simulatedProvider || dependencies.providerOptions) {
+      throw new WorkspaceConversationConfigError(
+        "simulated_provider_prohibited_in_deployed_environment: Simulated provider injection is strictly forbidden in production and staging environments"
+      );
+    }
+    resolveWorkspaceConversationProviderPolicy(env);
+  }
+
+  const isTestIsolatedInjection =
+    (nodeEnv === "test" || appEnv === "test") &&
+    Boolean(
+      dependencies.orchestrator ||
+      dependencies.simulatedProvider ||
+      dependencies.tx2Service
+    );
+
+  resolveWorkspaceConversationProviderPolicy(env, { isTestIsolatedInjection });
+
   // 1. Resolve configuration (or read from environment)
   let config: WorkspaceConversationConfig | undefined = dependencies.config;
   if (!config) {
@@ -123,9 +156,10 @@ export function createWorkspaceConversationRuntime(
         fingerprintSecret: dependencies.fingerprintSecret,
         tokenSecret: dependencies.tokenSecret,
         limits: dependencies.limits,
+        providerKind: "simulated",
       };
     } else {
-      config = readWorkspaceConversationConfig(env);
+      config = readWorkspaceConversationConfig(env, { isTestIsolatedInjection });
     }
   }
 
@@ -298,30 +332,19 @@ export function createWorkspaceConversationManagementRuntime(
 ): WorkspaceConversationManagementRuntime {
   const env = dependencies.env ?? process.env;
 
-  let config: WorkspaceConversationConfig | undefined = dependencies.config;
-  if (!config) {
-    if (
-      dependencies.encryptionKey &&
-      dependencies.encryptionKeyVersion &&
-      dependencies.fingerprintSecret &&
-      dependencies.tokenSecret &&
-      dependencies.limits
-    ) {
-      config = {
-        encryptionKey: dependencies.encryptionKey,
-        encryptionKeyVersion: dependencies.encryptionKeyVersion,
-        fingerprintSecret: dependencies.fingerprintSecret,
-        tokenSecret: dependencies.tokenSecret,
-        limits: dependencies.limits,
-      };
+  let encryptionKey = dependencies.encryptionKey;
+  let encryptionKeyVersion = dependencies.encryptionKeyVersion;
+
+  if (!encryptionKey || !encryptionKeyVersion) {
+    if (dependencies.config) {
+      encryptionKey = dependencies.config.encryptionKey;
+      encryptionKeyVersion = dependencies.config.encryptionKeyVersion;
     } else {
-      config = readWorkspaceConversationConfig(env);
+      const mgmtConfig = readWorkspaceConversationManagementConfig(env);
+      encryptionKey = mgmtConfig.encryptionKey;
+      encryptionKeyVersion = mgmtConfig.encryptionKeyVersion;
     }
   }
-
-  const encryptionKey = dependencies.encryptionKey ?? config.encryptionKey;
-  const encryptionKeyVersion =
-    dependencies.encryptionKeyVersion ?? config.encryptionKeyVersion;
 
   let managementService = dependencies.managementService;
   if (!managementService) {
