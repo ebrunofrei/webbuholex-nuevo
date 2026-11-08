@@ -16,3 +16,7 @@ export * from "./hermes-reconciliation-cron-config";
 export * from "./hermes-reconciliation-cron-logger";
 export * from "./hermes-reconciliation-cron-host";
 export * from "./hermes-reconciliation-cron-handler";
+export * from "./hermes-administrative-contracts";
+export * from "./hermes-administrative-verifier";
+export * from "./hermes-administrative-repository";
+export * from "./hermes-administrative-coordinator";

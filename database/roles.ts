@@ -208,6 +208,36 @@ export async function withHermesControlRole<T>(
   });
 }
 
+export type HermesControlAdminTransaction = PgTransaction<
+  PostgresJsQueryResultHKT,
+  typeof schema,
+  ExtractTablesWithRelations<typeof schema>
+>;
+
+export interface HermesControlAdminDatabaseScope {
+  transaction<T>(
+    callback: (tx: HermesControlAdminTransaction) => Promise<T>
+  ): Promise<T>;
+}
+
+/**
+ * Executes a transaction under the least-privilege hermes_control_admin_runtime role.
+ *
+ * Invariant: Caller connection role must be authorized to SET LOCAL ROLE
+ * hermes_control_admin_runtime (e.g. a dedicated administrative login role).
+ * Under EVII-04-D6-B6-B1-SEC, hermes_control_login does NOT have permission to assume this role.
+ */
+export async function withHermesControlAdminRole<T>(
+  db: HermesControlAdminDatabaseScope,
+  callback: (tx: HermesControlAdminTransaction) => Promise<T>
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
+    await tx.execute(sql`SET LOCAL ROLE hermes_control_admin_runtime`);
+    return await callback(tx);
+  });
+}
+
 export type WorkspacePrivateTransaction = PgTransaction<
   PostgresJsQueryResultHKT,
   typeof schema,

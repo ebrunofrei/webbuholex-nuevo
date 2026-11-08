@@ -31,7 +31,17 @@ export const externalIdentityBindings = authorizationSchema.table("external_iden
 
 export const operatorCapabilities = authorizationSchema.table("operator_capabilities", {
   operatorId: uuid("operator_id").notNull().references(() => operators.id, { onDelete: 'restrict' }),
-  capability: varchar("capability", { enum: ["complaints:respond", "complaints:read", "complaints:review", "payments:read", "payments:write"] }).notNull(),
+  capability: varchar("capability", {
+    enum: [
+      "complaints:respond",
+      "complaints:read",
+      "complaints:review",
+      "payments:read",
+      "payments:write",
+      "hermes:resolve_policy_pending",
+      "hermes:commercial_waiver",
+    ],
+  }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   primaryKey({ columns: [table.operatorId, table.capability] }),

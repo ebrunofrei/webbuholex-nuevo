@@ -34,6 +34,8 @@ import {
   readJurisprudenceInterpretationReadDatabaseConfig,
   HermesControlDatabaseRuntimeConfig,
   readHermesControlDatabaseConfig,
+  HermesControlAdminDatabaseRuntimeConfig,
+  readHermesControlAdminDatabaseConfig,
   WorkspacePrivateDatabaseRuntimeConfig,
   readWorkspacePrivateDatabaseConfig,
   WorkspaceCoordinatorDatabaseRuntimeConfig,
@@ -420,6 +422,7 @@ export function buildWorkspaceClientCacheKey(config: DatabaseRuntimeConfig): str
 
 export function clearWorkspaceDatabaseClientCachesForTesting(): void {
   hermesControlClientCache.clear();
+  hermesControlAdminClientCache.clear();
   workspacePrivateClientCache.clear();
   workspaceCoordinatorClientCache.clear();
 }
@@ -449,6 +452,36 @@ export function getHermesControlDatabase(
   }
   const created = createHermesControlDatabaseClient(resolvedConfig);
   hermesControlClientCache.set(cacheKey, created);
+  return created.db;
+}
+
+const hermesControlAdminClientCache = new Map<string, DatabaseClientBundle>();
+
+export function createHermesControlAdminDatabaseClient(
+  config: HermesControlAdminDatabaseRuntimeConfig
+): DatabaseClientBundle {
+  const sql = postgres(config.url, {
+    max: config.maxConnections,
+    idle_timeout: config.idleTimeoutSeconds,
+    connect_timeout: config.connectTimeoutSeconds,
+    prepare: config.prepare,
+    ssl: config.ssl ?? "require",
+  });
+  const db = drizzle(sql, { schema });
+  return { sql, db };
+}
+
+export function getHermesControlAdminDatabase(
+  config?: HermesControlAdminDatabaseRuntimeConfig
+): PostgresJsDatabase<typeof schema> {
+  const resolvedConfig = config ?? readHermesControlAdminDatabaseConfig();
+  const cacheKey = buildWorkspaceClientCacheKey(resolvedConfig);
+  const cached = hermesControlAdminClientCache.get(cacheKey);
+  if (cached) {
+    return cached.db;
+  }
+  const created = createHermesControlAdminDatabaseClient(resolvedConfig);
+  hermesControlAdminClientCache.set(cacheKey, created);
   return created.db;
 }
 

@@ -429,6 +429,33 @@ export function readHermesControlDatabaseConfig(
   };
 }
 
+export type HermesControlAdminDatabaseRuntimeConfig = DatabaseRuntimeConfig;
+
+export function readHermesControlAdminDatabaseConfig(
+  source: Readonly<Record<string, string | undefined>> = process.env
+): HermesControlAdminDatabaseRuntimeConfig {
+  const url = source.DATABASE_HERMES_CONTROL_ADMIN_URL;
+  if (!url) {
+    throw new Error("hermes_control_admin_database_configuration_missing");
+  }
+
+  const result = pgUrlSchema.safeParse(url);
+  if (!result.success) {
+    throw new Error("hermes_control_admin_database_configuration_invalid");
+  }
+
+  const ssl = resolveDatabaseSslConfig(source, "DATABASE_HERMES_CONTROL_ADMIN");
+
+  return {
+    url: result.data,
+    maxConnections: 1,
+    idleTimeoutSeconds: 20,
+    connectTimeoutSeconds: 5,
+    prepare: false,
+    ...(ssl ? { ssl } : {}),
+  };
+}
+
 export function resolveDatabaseSslConfig(
   source: Readonly<Record<string, string | undefined>>,
   prefix?: string
