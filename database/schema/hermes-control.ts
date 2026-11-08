@@ -10,8 +10,11 @@ import {
   index,
   primaryKey,
   check,
+  jsonb,
+  text,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { operators } from "./authorization";
 
 export const hermesControlSchema = pgSchema("hermes_control");
 
@@ -251,6 +254,97 @@ export const providerDailyUsage = hermesControlSchema.table(
     check(
       "provider_daily_usage_feature_check",
       sql`${table.feature} IN ('jurisprudence_interpretation', 'workspace_conversation')`
+    ),
+  ]
+);
+
+/**
+ * Administrative Resolutions: Append-only audit ledger recording authorized
+ * human operator settlements of ambiguous policy_pending operations.
+ * Technical state in analysis_operations remains immutable (outcome_unknown).
+ */
+export const administrativeResolutions = hermesControlSchema.table(
+  "administrative_resolutions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    operationId: uuid("operation_id")
+      .notNull()
+      .references(() => analysisOperations.id, { onDelete: "restrict" }),
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    quotaPeriodStart: timestamp("quota_period_start", { withTimezone: true }).notNull(),
+    quotaPeriodEnd: timestamp("quota_period_end", { withTimezone: true }).notNull(),
+    operatorId: uuid("operator_id")
+      .notNull()
+      .references(() => operators.id, { onDelete: "restrict" }),
+    idempotencyKey: varchar("idempotency_key", { length: 64 }).notNull(),
+    requestFingerprint: varchar("request_fingerprint", { length: 64 }).notNull(),
+    decision: varchar("decision", {
+      length: 32,
+      enum: ["confirm_consumed", "confirm_unconsumed", "waive_commercial"],
+    }).notNull(),
+    evidenceType: varchar("evidence_type", {
+      length: 64,
+      enum: [
+        "provider_usage_report",
+        "gateway_rejection_proof",
+        "institutional_waiver_proof",
+      ],
+    }).notNull(),
+    evidenceReference: varchar("evidence_reference", { length: 256 }).notNull(),
+    evidencePayload: jsonb("evidence_payload").notNull(),
+    reason: text("reason").notNull(),
+    units: integer("units").notNull(),
+    deltaPendingUnits: integer("delta_pending_units").notNull(),
+    deltaCommittedUnits: integer("delta_committed_units").notNull(),
+    resultingCostAssessment: varchar("resulting_cost_assessment", {
+      length: 32,
+      enum: ["assumed_incurred", "none", "indeterminate_waived"],
+    }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("administrative_resolutions_operation_id_uniq").on(table.operationId),
+    unique("administrative_resolutions_idempotency_key_uniq").on(table.idempotencyKey),
+    index("administrative_resolutions_operator_idx").on(table.operatorId),
+    index("administrative_resolutions_resolved_at_idx").on(table.resolvedAt),
+    check(
+      "administrative_resolutions_decision_check",
+      sql`${table.decision} IN ('confirm_consumed', 'confirm_unconsumed', 'waive_commercial')`
+    ),
+    check(
+      "administrative_resolutions_evidence_type_check",
+      sql`${table.evidenceType} IN ('provider_usage_report', 'gateway_rejection_proof', 'institutional_waiver_proof')`
+    ),
+    check("administrative_resolutions_units_check", sql`${table.units} >= 1`),
+    check(
+      "administrative_resolutions_period_check",
+      sql`${table.quotaPeriodEnd} > ${table.quotaPeriodStart}`
+    ),
+    check(
+      "administrative_resolutions_delta_pending_check",
+      sql`${table.deltaPendingUnits} = - ${table.units}`
+    ),
+    check(
+      "administrative_resolutions_delta_committed_check",
+      sql`(${table.decision} = 'confirm_consumed' AND ${table.deltaCommittedUnits} = ${table.units}) OR (${table.decision} IN ('confirm_unconsumed', 'waive_commercial') AND ${table.deltaCommittedUnits} = 0)`
+    ),
+    check(
+      "administrative_resolutions_reason_check",
+      sql`char_length(trim(${table.reason})) >= 20`
+    ),
+    check(
+      "administrative_resolutions_cost_check",
+      sql`${table.resultingCostAssessment} IN ('assumed_incurred', 'none', 'indeterminate_waived')`
+    ),
+    check(
+      "administrative_resolutions_evidence_decision_match",
+      sql`(${table.decision} = 'confirm_consumed' AND ${table.evidenceType} = 'provider_usage_report') OR (${table.decision} = 'confirm_unconsumed' AND ${table.evidenceType} = 'gateway_rejection_proof') OR (${table.decision} = 'waive_commercial' AND ${table.evidenceType} = 'institutional_waiver_proof')`
+    ),
+    check(
+      "administrative_resolutions_cost_decision_match",
+      sql`(${table.decision} = 'confirm_consumed' AND ${table.resultingCostAssessment} = 'assumed_incurred') OR (${table.decision} = 'confirm_unconsumed' AND ${table.resultingCostAssessment} = 'none') OR (${table.decision} = 'waive_commercial' AND ${table.resultingCostAssessment} = 'indeterminate_waived')`
     ),
   ]
 );

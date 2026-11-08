@@ -393,6 +393,13 @@
       "when": 1790900000000,
       "tag": "0055_analysis_operations_resolution_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1790950000000,
+      "tag": "0056_hermes_administrative_resolutions",
+      "breakpoints": true
     }
   ]
 }
