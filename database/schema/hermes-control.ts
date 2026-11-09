@@ -348,3 +348,229 @@ export const administrativeResolutions = hermesControlSchema.table(
     ),
   ]
 );
+
+/**
+ * Commercial Waiver Approvals: Authoritative dual-control authorization state for
+ * commercial waiver resolutions ('waive_commercial').
+ * Enforces separation of duties: requested_by_operator_id <> approved_by_operator_id.
+ */
+export const commercialWaiverApprovals = hermesControlSchema.table(
+  "commercial_waiver_approvals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    operationId: uuid("operation_id")
+      .notNull()
+      .references(() => analysisOperations.id, { onDelete: "restrict" }),
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => subjectIdentities.id, { onDelete: "restrict" }),
+    requestedByOperatorId: uuid("requested_by_operator_id")
+      .notNull()
+      .references(() => operators.id, { onDelete: "restrict" }),
+    approvedByOperatorId: uuid("approved_by_operator_id").references(
+      () => operators.id,
+      { onDelete: "restrict" }
+    ),
+    status: varchar("status", {
+      length: 32,
+      enum: [
+        "pending_approval",
+        "approved",
+        "rejected",
+        "revoked",
+        "expired",
+        "consumed",
+      ],
+    })
+      .notNull()
+      .default("pending_approval"),
+    units: integer("units").notNull(),
+    policyCategory: varchar("policy_category", {
+      length: 64,
+      enum: [
+        "goodwill_customer_service",
+        "platform_incident_concession",
+        "disputed_billing_settlement",
+      ],
+    }).notNull(),
+    ticketReference: varchar("ticket_reference", { length: 64 }).notNull(),
+    justification: text("justification").notNull(),
+    requestFingerprint: varchar("request_fingerprint", { length: 64 }).notNull(),
+    approvalFingerprint: varchar("approval_fingerprint", { length: 64 }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    resolutionId: uuid("resolution_id").references(
+      () => administrativeResolutions.id,
+      { onDelete: "restrict" }
+    ),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("commercial_waiver_approvals_active_operation_uniq")
+      .on(table.operationId)
+      .where(sql`${table.status} IN ('pending_approval', 'approved')`),
+    uniqueIndex("commercial_waiver_approvals_consumed_operation_uniq")
+      .on(table.operationId)
+      .where(sql`${table.status} = 'consumed'`),
+    uniqueIndex("commercial_waiver_approvals_resolution_id_uniq")
+      .on(table.resolutionId)
+      .where(sql`${table.resolutionId} IS NOT NULL`),
+    index("commercial_waiver_approvals_operation_idx").on(table.operationId),
+    index("commercial_waiver_approvals_subject_idx").on(table.subjectId),
+    index("commercial_waiver_approvals_requester_idx").on(
+      table.requestedByOperatorId
+    ),
+    index("commercial_waiver_approvals_approver_idx").on(
+      table.approvedByOperatorId
+    ),
+    index("commercial_waiver_approvals_status_idx").on(table.status),
+    index("commercial_waiver_approvals_expires_at_idx").on(table.expiresAt),
+    check("commercial_waiver_approvals_units_check", sql`${table.units} >= 1`),
+    check(
+      "commercial_waiver_approvals_policy_category_check",
+      sql`${table.policyCategory} IN ('goodwill_customer_service', 'platform_incident_concession', 'disputed_billing_settlement')`
+    ),
+    check(
+      "commercial_waiver_approvals_status_check",
+      sql`${table.status} IN ('pending_approval', 'approved', 'rejected', 'revoked', 'expired', 'consumed')`
+    ),
+    check(
+      "commercial_waiver_approvals_expiry_check",
+      sql`${table.expiresAt} > ${table.requestedAt}`
+    ),
+    check(
+      "commercial_waiver_approvals_justification_check",
+      sql`char_length(trim(${table.justification})) >= 20`
+    ),
+    check(
+      "commercial_waiver_approvals_ticket_ref_check",
+      sql`char_length(trim(${table.ticketReference})) >= 3`
+    ),
+    check(
+      "commercial_waiver_approvals_request_fp_check",
+      sql`${table.requestFingerprint} ~ '^[0-9a-f]{64}$'`
+    ),
+    check(
+      "commercial_waiver_approvals_approval_fp_check",
+      sql`${table.approvalFingerprint} IS NULL OR ${table.approvalFingerprint} ~ '^[0-9a-f]{64}$'`
+    ),
+    check(
+      "commercial_waiver_approvals_separation_of_duty_check",
+      sql`${table.approvedByOperatorId} IS NULL OR ${table.approvedByOperatorId} <> ${table.requestedByOperatorId}`
+    ),
+    check(
+      "commercial_waiver_approvals_pending_state_check",
+      sql`${table.status} <> 'pending_approval' OR (${table.approvedByOperatorId} IS NULL AND ${table.approvedAt} IS NULL AND ${table.approvalFingerprint} IS NULL AND ${table.resolutionId} IS NULL AND ${table.consumedAt} IS NULL)`
+    ),
+    check(
+      "commercial_waiver_approvals_approved_state_check",
+      sql`${table.status} <> 'approved' OR (${table.approvedByOperatorId} IS NOT NULL AND ${table.approvedAt} IS NOT NULL AND ${table.approvalFingerprint} IS NOT NULL AND ${table.resolutionId} IS NULL AND ${table.consumedAt} IS NULL)`
+    ),
+    check(
+      "commercial_waiver_approvals_consumed_state_check",
+      sql`${table.status} <> 'consumed' OR (${table.approvedByOperatorId} IS NOT NULL AND ${table.approvedAt} IS NOT NULL AND ${table.approvalFingerprint} IS NOT NULL AND ${table.resolutionId} IS NOT NULL AND ${table.consumedAt} IS NOT NULL AND ${table.consumedAt} <= ${table.expiresAt})`
+    ),
+    check(
+      "commercial_waiver_approvals_terminal_unconsumed_check",
+      sql`${table.status} NOT IN ('rejected', 'revoked', 'expired') OR (${table.resolutionId} IS NULL AND ${table.consumedAt} IS NULL)`
+    ),
+  ]
+);
+
+/**
+ * Commercial Waiver Approval Events: Append-only audit history of dual-control state transitions.
+ * Enforces tamper resistance: zero UPDATE or DELETE permissions.
+ */
+export const commercialWaiverApprovalEvents = hermesControlSchema.table(
+  "commercial_waiver_approval_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    approvalId: uuid("approval_id")
+      .notNull()
+      .references(() => commercialWaiverApprovals.id, { onDelete: "restrict" }),
+    operationId: uuid("operation_id")
+      .notNull()
+      .references(() => analysisOperations.id, { onDelete: "restrict" }),
+    previousStatus: varchar("previous_status", {
+      length: 32,
+      enum: [
+        "pending_approval",
+        "approved",
+        "rejected",
+        "revoked",
+        "expired",
+        "consumed",
+      ],
+    }),
+    newStatus: varchar("new_status", {
+      length: 32,
+      enum: [
+        "pending_approval",
+        "approved",
+        "rejected",
+        "revoked",
+        "expired",
+        "consumed",
+      ],
+    }).notNull(),
+    actorOperatorId: uuid("actor_operator_id").references(() => operators.id, {
+      onDelete: "restrict",
+    }),
+    actorType: varchar("actor_type", {
+      length: 32,
+      enum: ["operator", "system"],
+    })
+      .notNull()
+      .default("operator"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    reason: text("reason").notNull(),
+    resolutionId: uuid("resolution_id").references(
+      () => administrativeResolutions.id,
+      { onDelete: "restrict" }
+    ),
+  },
+  (table) => [
+    index("commercial_waiver_approval_events_approval_idx").on(
+      table.approvalId
+    ),
+    index("commercial_waiver_approval_events_operation_idx").on(
+      table.operationId
+    ),
+    index("commercial_waiver_approval_events_occurred_at_idx").on(
+      table.occurredAt
+    ),
+    index("commercial_waiver_approval_events_actor_idx").on(
+      table.actorOperatorId
+    ),
+    check(
+      "commercial_waiver_approval_events_actor_type_check",
+      sql`${table.actorType} IN ('operator', 'system')`
+    ),
+    check(
+      "commercial_waiver_approval_events_new_status_check",
+      sql`${table.newStatus} IN ('pending_approval', 'approved', 'rejected', 'revoked', 'expired', 'consumed')`
+    ),
+    check(
+      "commercial_waiver_approval_events_prev_status_check",
+      sql`${table.previousStatus} IS NULL OR ${table.previousStatus} IN ('pending_approval', 'approved', 'rejected', 'revoked', 'expired', 'consumed')`
+    ),
+    check(
+      "commercial_waiver_approval_events_reason_check",
+      sql`char_length(trim(${table.reason})) >= 10`
+    ),
+  ]
+);
+
+export type CommercialWaiverApproval = typeof commercialWaiverApprovals.$inferSelect;
+export type NewCommercialWaiverApproval = typeof commercialWaiverApprovals.$inferInsert;
+
+export type CommercialWaiverApprovalEvent = typeof commercialWaiverApprovalEvents.$inferSelect;
+export type NewCommercialWaiverApprovalEvent = typeof commercialWaiverApprovalEvents.$inferInsert;
