@@ -1,160 +1,264 @@
-# BúhoLex v2
+# BúhoLex — Plataforma Jurídica y Profesional Digital
 
-BúhoLex es una plataforma jurídica y profesional digital desarrollada por EMCCON. Se estructura en una superficie pública institucional e informativa, un backoffice interno de operadores (`/admin`) y el **Espacio Virtual Inteligente (`/app`)**, cuyo núcleo cognitivo progresivo es **Hermes**.
+BúhoLex es una plataforma jurídica y profesional digital desarrollada por EMCCON. Su arquitectura comprende una superficie pública institucional e informativa, un backoffice interno de operadores (`/admin`) y el **Espacio Virtual Inteligente del Usuario (EVII, `/app`)**, cuyo agente jurídico cognitivo de cara al usuario es **MisharuDeep**, sustentado internamente por el motor de razonamiento y control transaccional **Hermes**.
 
 - **Repositorio canónico**: `C:\Projects\Buholex-rev\WebBuholex`
 - **Rama canónica**: `main`
-- **HEAD actual documentado**: `5763c5aeeebbc91a52edca1cd33f03a78000967a` (`5763c5a` — `chore: publish legal document version 1.0`)
+- **HEAD en repositorio**: `3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (`3aa6842` — `feat(hermes): implement typed commercial waiver repository and transaction foundation`)
+- **Estado de código y repositorio**: `COMMITTED` (el paquete PKG2-P2 se encuentra formalmente commiteado en el HEAD `3aa6842`)
+- **Baseline documental auditado**: arquitectura MisharuDeep/EVII/Hermes sincronizada con el commit de código `3aa6842`; la trazabilidad de su incorporación se consulta en el historial Git.
+- **Baseline de producción**: `5763c5a` (deployment verificado e independiente en `https://www.buholex.com`; el HEAD actual no está desplegado)
 - **Dominio canónico de Production**: `https://www.buholex.com` (Proyecto Vercel: `webbuholex-nuevo`)
 
 ---
 
-## 1. Estado General del Proyecto y de Production (`HEAD 5763c5a`)
+## 1. Identidad de Producto y Fronteras de Sistema
 
-BúhoLex dispone de un **deployment activo y verificado en Production** correspondiente al estado funcional alcanzado al `HEAD 5763c5a` (`chore: publish legal document version 1.0`).
+Para preservar la coherencia arquitectónica y evitar distorsiones de marca o alcance:
 
-Los carriles **Legal / Privacy / Complaints (`L1`)**, **SEO-2A (Crawlability Foundation)**, **Documentos Legales V1.0**, **producción pública básica** y **Vercel Web Analytics** han sido desplegados y verificados físicamente en Production.
-
-**La plataforma continúa en desarrollo activo.** El deployment actual en Production no significa que toda la plataforma BúhoLex esté concluida: el **objetivo prioritario siguiente** es completar el **Espacio Virtual Inteligente del usuario (`/app`)**, con **Hermes** como núcleo cognitivo (**Sistema Operativo Cognitivo**), hasta alcanzar un circuito operativo y monetizable de conversación, proyectos, documentos, consumo medido, créditos y pago/recarga, e incorporar posteriormente automatizaciones, agentes y verticales profesionales.
-
-### Verificación Física de Production (`5763c5a`)
-- **Proyecto Vercel**: `webbuholex-nuevo`
-- **Dominio canónico**: `https://www.buholex.com` (`trailingSlash: false`)
-- **Estado del deployment**: `Status: Ready` · `Environment: Production` · `Current deployment`
-- **Superficies públicas y técnicas verificadas en Production**:
-  - Home pública (`/`);
-  - `robots.txt` (`Allow: /`, `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`, `Host: https://www.buholex.com`, `Sitemap: https://www.buholex.com/sitemap.xml`);
-  - `sitemap.xml`;
-  - Política de Privacidad V1.0 (`/privacidad`, timestamp congelado `2026-10-28T22:15:28-05:00`);
-  - Términos y Condiciones V1.0 (`/terminos`, timestamp congelado `2026-10-28T22:15:28-05:00`);
-  - Aviso de Cookies V1.0 (`/cookies`, timestamp congelado `2026-10-28T22:15:28-05:00`);
-  - Libro de Reclamaciones V2 (`/libro-de-reclamaciones`);
-  - Protección de `/app`: `HTTP 307` redirect a `/iniciar-sesion?returnTo=%2Fapp` con cabecera `X-Robots-Tag: noindex, nofollow, noarchive`;
-  - Protección de `/admin`: `HTTP 307` redirect a `/iniciar-sesion?returnTo=%2Fadmin` con cabecera `X-Robots-Tag: noindex, nofollow, noarchive`;
-  - **Vercel Web Analytics**: validado físicamente recibiendo tráfico en Production (evidencia de primera verificación operativa: `Visitors: 1`, `Page Views: 5` en `/`, `/cookies`, `/libro-de-reclamaciones`, `/privacidad` y `/terminos`; cifras registradas únicamente como evidencia de activación operativa, no como métricas permanentes).
+1. **BúhoLex**: Es la plataforma jurídica integral y la marca institucional del ecosistema.
+2. **Espacio Virtual Inteligente (EVII, `/app`)**: Es el área privada y autenticada de trabajo del cliente, donde residen sus proyectos, conversaciones, mensajes cifrados y herramientas de análisis.
+3. **MisharuDeep**: Es la **identidad de producto del agente jurídico cognitivo** visible al usuario (`/app/asistente/`). Procesa consultas legales, contextualiza proyectos y cita fuentes verificadas.
+4. **Hermes**: Es el **motor interno de razonamiento, control transaccional, contabilidad de cuotas y despacho de proveedores** (`lib/hermes/`, `hermes_control`). Hermes es el sustrato de ejecución y gobernanza, nunca la marca o identidad del agente de cara al usuario final.
+5. **LitisBot**: Es un producto y plataforma LegalTech **independiente** (ADR-032). No se comercializa, anuncia ni aloja dentro del flujo principal de BúhoLex.
+6. **`/asistente` (Público) vs `/app/asistente` (EVII)**:
+   - `/asistente`: Página informativa institucional de orientación preliminar (`Estado: En preparación`). No ejecuta LLMs ni consume cuotas (ADR-033).
+   - `/app/asistente`: Interfaz conversacional privada de **MisharuDeep** (`HermesAssistantInterface`), autenticada, con soporte de contextos duales (`general` vs `project`), mensajes cifrados con AES-256-GCM y control transaccional estricto.
 
 ---
 
-## 2. Hitos Cerrados (No Reabrir sin Evidencia de Regresión)
+## 2. Estado General de la Arquitectura y Despliegue
 
-| Hito / Gate | Estado | Referencia / Evidencia |
+| Componente / Dimensión | Estado de Evidencia | Realidad Técnica en el Repositorio |
 | :--- | :--- | :--- |
-| **L1 LEGAL / PRIVACY / COMPLAINTS** | `CLOSED` | Reconciliación legal, Libro de Reclamaciones V2 y analítica (`85ccd1a`) |
-| **SEO-2A CRAWLABILITY FOUNDATION** | `CLOSED` | `robots.txt`, `sitemap.xml`, `X-Robots-Tag` y canonicals (`591176d`) |
-| **LEGAL DOCUMENTS V1.0** | `PUBLISHED` | Privacidad, Términos y Cookies V1.0 (`5763c5a`) |
-| **LEGAL DATES GATE** | `CLOSED` | `publishedAt` y `effectiveAt` congelados en `2026-10-28T22:15:28-05:00` (`5763c5a`) |
-| **VERCEL PRODUCTION DEPLOYMENT** | `PASS` | `webbuholex-nuevo` (`https://www.buholex.com`) en estado `Ready` (`5763c5a`) |
-| **PUBLIC PRODUCTION SMOKE** | `PASS` | Verificación física de rutas públicas, documentos legales y Libro de Reclamaciones |
-| **PRIVATE ROUTE SEO PROTECTION** | `PASS` | `/app` y `/admin` con `HTTP 307` + `X-Robots-Tag: noindex, nofollow, noarchive` |
-| **VERCEL WEB ANALYTICS** | `PASS` | Tráfico real verificado en Production (`/` y páginas legales/reclamos) |
+| **Superficie Pública y Cumplimiento Legal (`L1`)** | `PRODUCTION-VERIFIED` | Desplegado y verificado en `webbuholex-nuevo` (`https://www.buholex.com`). Términos V1.0, Privacidad V1.0, Cookies V1.0 (timestamp `2026-10-28T22:15:28-05:00`), Libro de Reclamaciones V2. |
+| **Crawlability Foundation (`SEO-2A`)** | `PRODUCTION-VERIFIED` | `robots.txt` (`Allow: /`, `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`), `sitemap.xml`, `X-Robots-Tag: noindex, nofollow, noarchive` verificado físicamente con `HTTP 307` en `/app` y `/admin`. |
+| **Jurisprudencia Pública (Carril A)** | `PRODUCTION-VERIFIED` (Piloto) | Ingesta canónica en producción con piloto real `1417-2005-AA/TC`. Hub `/jurisprudencia` y `/jurisprudencia/[slug]` operativos. Publicación dinámica institucional completa: `COMMITTED` / pendiente verificación E2E viva. |
+| **Interpretación Jurisprudencial Hermes (Carril B)** | `LAB-VERIFIED` / `COMMITTED` | `POST /api/jurisprudence/interpret` operativo con OpenAI (`gpt-6.1-sol`), grounding verbatim, binding de anclas `A1.13B` y capa de control `hermes_control` (migraciones 0041–0043). |
+| **Fundación de Workspace Privado (EVII-01A/B)** | `COMMITTED` / `LAB-VERIFIED` | Esquema `workspace_private` (migraciones 0045–0054). Entidades `projects`, `conversations`, `messages`. Cifrado AES-256-GCM obligatorio en reposo para mensajes (cero texto plano). Claves foráneas compuestas anti-suplantación. |
+| **Orquestación Conversacional TX1/TX2/TX3** | `COMMITTED` / `LAB-VERIFIED` | `PostgresWorkspaceConversationOrchestrator` y `PostgresWorkspaceCrossSchemaCoordinator`. Transacciones atómicas de reserva (TX1), despacho durable CAS a proveedor (TX2), y finalización criptográfica con compromiso de cuota (TX3). Replay idempotente fiel sin re-invocación a LLM. |
+| **Interfaz Conversacional MisharuDeep (UI)** | `COMMITTED` / `LAB-VERIFIED` | `HermesAssistantInterface` en `/app/asistente` y `HermesProjectsManager` en `/app/proyectos`. Suite E2E de navegador autenticado en `tests/e2e/hermes/hermes-authenticated-browser.e2e.ts`. |
+| **Proveedor Conversacional en Producción/Staging** | `BLOCKED` (Falta Proveedor) | El runtime prohíbe terminantemente `SimulatedWorkspaceConversationProvider` en producción/staging (`resolveWorkspaceConversationProviderPolicy`). Requiere cablear un adaptador LLM real autorizado para conversaciones de workspace. |
+| **Resoluciones Administrativas Hermes** | `COMMITTED` / `LAB-VERIFIED` | `hermes_control.administrative_resolutions` (migración 0056) y runtime fail-closed (`POST /api/admin/hermes/resolutions`). Verificador `FailClosedHermesEvidenceVerifier` rechaza evidencia externa no conectada. |
+| **Dispensas Comerciales Dual-Control (PKG-2)** | `COMMITTED` (P1 y P2) / `LAB-VERIFIED` | Migraciones 0057–0058 (`d37531e`) y repositorio tipado `HermesCommercialWaiverRepository` (`3aa6842`). Roles aislados `hermes_waiver_*`, `hermes_control_audit_owner`. 30 tests unitarios en memoria pasando; gate físico aislado en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni exposición HTTP. |
+| **Billetera Comercial / Pagos Usuario Hermes** | `PLANNED` | `hermes_control` gestiona cuotas técnicas (`subject_entitlements`, `subject_quota_usage`). No existe billetera de recarga de saldo ni pasarela de compra de créditos para usuarios finales en `/app`. |
 
 ---
 
-## 3. Estado por Carriles del Sistema
+## 3. Arquitectura del Sistema y Flujo Transaccional
 
-### 3.1 Espacio Virtual Inteligente (`/app`) y Hermes (Prioridad Activa Principal)
-- **Estado**: `EN DESARROLLO ACTIVO` (frente funcional prioritario).
-- **Decisión funcional aprobada**: **Hermes** evolucionará progresivamente como el **Sistema Operativo Cognitivo** del Espacio Virtual Inteligente (`/app`), manteniendo la complejidad técnica detrás de una experiencia centrada en conversación, proyectos, documentos, conocimiento, jurisprudencia, herramientas, automatizaciones, agentes y futuras capacidades profesionales.
-- **Implementado al `HEAD 5763c5a` en este repositorio**:
-  - Frontera de autenticación y guard de `/app` (`middleware.ts`, `app/app/layout.tsx`) y separación estricta respecto de `/admin`.
-  - Shell privado autenticado (`WorkspaceShell`: `WorkspaceHeader` + `WorkspaceNavigation` alimentado desde `workspaceNavigation` en `data/navigation.ts`).
-  - Estado específico por ruta bajo `app/app/**`:
-    - Renderizan `WorkspacePlaceholder` las 10 rutas de navegación del workspace: `/app` (`Inicio`), `/app/asistente` (`Asistente`), `/app/proyectos` (`Proyectos`), `/app/jurisprudencia` (`Jurisprudencia asistida`), `/app/documentos` (`Documentos`), `/app/automatizaciones` (`Automatizaciones`), `/app/biblioteca` (`Biblioteca`), `/app/productos` (`Productos`), `/app/servicios` (`Servicios`) y `/app/cuenta` (`Cuenta`).
-    - Las rutas `/app/reclamos`, `/app/reclamos/[complaintId]` y `/app/admin/sandbox/culqi-token` no renderizan `WorkspacePlaceholder`: son rutas de compatibilidad que verifican autorización server-side de operador y redirigen hacia `/admin/*` o `/app` (con `notFound()` fuera de `preview`/`development` en el caso del sandbox de Culqi).
-  - **Hermes — Análisis Jurisprudencial Autenticado (`HERMES-PROD-A2` a `A3.1`)**: endpoint `POST /api/jurisprudence/interpret`, adaptador OpenAI, orquestador con grounding verbatim y `A1.13B` reference binding, preservación segura de `returnTo` (`/jurisprudencia/<slug>?intent=analyze`), panel frontend real en `/jurisprudencia/[slug]` y capa de control PostgreSQL `hermes_control` (`0041`–`0043`) con idempotencia por operación, deduplicación en vuelo, leases de concurrencia, techo diario de llamadas y cron reconciliador.
-- **Pendiente de implementar en `WebBuholex`**:
-  - Conversación persistente multi-turno y reconciliación/integración de `ConversationState` (`A0.4B`) con Hermes V1;
-  - Persistencia y gestión operativa de Proyectos y Documentos en `/app` (reconciliando antecedentes `CP4.87–CP4.88` / `CP4.*`);
-  - Circuito económico completo: consumo medido → créditos/saldo (desacoplados de tokens brutos de proveedor) → pago/recarga → reutilización;
-  - Evolución de la navegación privada hacia el esquema preliminar aprobado (`Inicio`, `Hermes`, `Proyectos`, `Automatizaciones`, `Cuenta`).
-- **Siguiente paso de planificación**: elaborar el **Plan Maestro de Implementación del Espacio Virtual Inteligente y Hermes** únicamente después de ejecutar una **auditoría técnica READ-ONLY específica del repositorio** que reconcilie visión funcional vs. realidad del código.
+### 3.1 Diagrama de Dependencias y Fronteras
 
-### 3.2 Autenticación, Autorización y Separación `/app` vs `/admin`
-- **Proveedor de evolución**: **Supabase Auth** (`f22c138`), manteniendo **Auth0** por compatibilidad donde corresponda.
-- **Contratos de tipos vigentes**: `provider: "auth0" | "supabase"` (`types/auth.ts`) y `AuthenticationProviderKind = "auth0_oidc" | "supabase_auth"` (`types/authentication-configuration.ts`).
-- **Autoridad de autorización**: PostgreSQL (`schema authorization`) continúa siendo la autoridad de autorización institucional (`3cde264`, `8b16999`). No se introduce dependencia conceptual de `auth.uid()` como mecanismo central de autorización.
-- **Separación de áreas**: `/app` es el área privada del cliente (Espacio Virtual Inteligente); `/admin` es el backoffice interno de operadores. Una sesión autenticada de cliente nunca equivale a autorización de operador interno.
+```mermaid
+flowchart TD
+    subgraph PublicZone ["Superficie Pública (buholex.com)"]
+        PublicWeb["Next.js Pages (/, /servicios, /asistente)"]
+        PublicJuris["Jurisprudencia Pública (/jurisprudencia/[slug])"]
+        Complaints["Libro de Reclamaciones (/libro-de-reclamaciones)"]
+    end
 
-### 3.3 Legal, Privacidad y Libro de Reclamaciones (`L1`)
-- **Documentos Legales V1.0 (`PUBLISHED`)**: `/privacidad`, `/terminos` y `/cookies` publicados con timestamp oficial congelado `2026-10-28T22:15:28-05:00` para `publishedAt` y `effectiveAt` (`lib/legal/legal-documents.ts`).
-- **Libro de Reclamaciones V2 (`CLOSED` en código y desplegado)**: payload V2, `truthfulnessConfirmed` obligatorio, privacidad presentada informativamente (sin consentimiento ficticio), versiones legales y `submittedAt` server-authoritative, constancia/receipt HTML descargable e imprimible, idempotencia (sin usar `idempotencyKey` como credencial de acceso), no captura de IP/User-Agent, `legalContext` protegido en snapshot, calendario nacional de feriados actualizado e histórico V1 preservado. El envío real de correo electrónico no está físicamente implementado todavía.
+    subgraph AuthBoundary ["Frontera de Identidad y Sesión"]
+        SessionMgr["getWorkspaceSession (Supabase Auth / Auth0)"]
+        SubjectRepo["hermes_control.subject_identities (Mapeo canónico UUID)"]
+    end
 
-### 3.4 SEO-2A y Crawlability Pública
-- **Estado**: `CLOSED` y verificado en Production (`591176d`).
-- **Configuración canónica**: host `https://www.buholex.com`, `trailingSlash: false`, `robots.txt` con `Allow: /` y `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`, `sitemap.xml` público, y cabeceras `X-Robots-Tag: noindex, nofollow, noarchive` en prefijos privados (`/app`, `/admin`, `/editorial`, `/api`, `/auth`).
-- **Nota de seguridad**: `robots.txt` optimiza crawl budget y **no es un mecanismo de seguridad**; la protección real depende de autenticación y autorización server-side. La apertura de crawlability pública tampoco implica que toda página dinámica futura esté ya indexable o SEO-ready.
+    subgraph EVII ["Espacio Virtual Inteligente (/app)"]
+        UI_MisharuDeep["MisharuDeep UI (/app/asistente)"]
+        UI_Projects["Gestor de Proyectos (/app/proyectos)"]
+        HermesClient["Hermes Client (Fetch autenticado)"]
+        API_Conv["POST /api/workspace/conversation"]
+        API_Projects["/api/workspace/projects & conversations"]
+    end
 
-### 3.5 Jurisprudencia (Dos Carriles Diferenciados)
-1. **Carril A — Jurisprudencia Pública**: fuente pública/indexable y futuro motor de adquisición SEO (`/jurisprudencia`, `/jurisprudencia/[slug]`). Incluye pipeline de ingesta canónica de producción (`e4bb9fa`, `scripts/jurisprudence-ingest-production.ts`) con un piloto real ya ingerido en Production (`1417-2005-AA/TC`). La publicación dinámica general y la verificación física completa del workflow institucional de governance/publication runtime mantienen trabajo pendiente.
-2. **Carril B — Jurisprudencia dentro de Hermes**: capacidad cognitiva autenticada (`POST /api/jurisprudence/interpret` hoy operativo sobre slugs públicos publicados) y dirección futura en la que Hermes consultará jurisprudencia como herramienta/RAG integrada dentro del Espacio Virtual Inteligente.
+    subgraph RuntimeEngine ["Motor Hermes & Coordinador Transaccional"]
+        Orchestrator["PostgresWorkspaceConversationOrchestrator"]
+        CrossCoordinator["WorkspaceCrossSchemaCoordinator"]
+        TX1["TX1: Reserva de Cuota & Mensaje Usuario"]
+        TX2["TX2: CAS Lease & Despacho At-Most-Once"]
+        TX3["TX3: Compromiso & Mensaje Asistente Cifrado"]
+        LLMProvider["LLM Provider (Simulado en dev/test; Pendiente en prod)"]
+    end
 
-### 3.6 Servicios y Reencuadre de `DEMAND-1`
-- **Catálogo público (`/servicios`, `/servicios/[slug]`)**: desplegado en Production con fuente en `data/services.ts` y modalidad `quote_required` (`allowsImmediatePayment: false`).
-- **Reencuadre de `DEMAND-1`**: redefinido principalmente como identificación de servicios, mercados y capacidades que Hermes pueda crear, potenciar, automatizar y escalar (no como mandato para fabricar decenas de páginas SEO). Incluye la exploración del mercado **externo** de tokens, criptoactivos y activos digitales para servicios profesionales futuros (sin emitir un token propio de BúhoLex ni confundirlo con los créditos internos de consumo de Hermes).
+    subgraph DatabaseStorage ["PostgreSQL (Schemas Aislados con Roles NOLOGIN)"]
+        WPrivate["workspace_private\n(projects, conversations, messages AES-256-GCM)"]
+        HControl["hermes_control\n(subject_identities, entitlements, quota_usage, leases, analysis_operations)"]
+        HAdmin["hermes_control.administrative_resolutions\n& commercial_waiver_approvals"]
+    end
+
+    PublicWeb --> SessionMgr
+    PublicJuris --> SessionMgr
+    UI_MisharuDeep --> HermesClient
+    UI_Projects --> HermesClient
+    HermesClient --> API_Conv
+    HermesClient --> API_Projects
+    API_Conv --> SessionMgr
+    SessionMgr --> SubjectRepo
+    API_Conv --> Orchestrator
+    Orchestrator --> CrossCoordinator
+    CrossCoordinator --> TX1
+    CrossCoordinator --> TX2
+    CrossCoordinator --> TX3
+    TX1 --> HControl
+    TX1 --> WPrivate
+    TX2 --> LLMProvider
+    TX3 --> HControl
+    TX3 --> WPrivate
+```
+
+### 3.2 Ciclo de Vida Transaccional (TX1 -> TX2 -> TX3)
+
+1. **TX1 (Reserva Atómica y Registro Inicial)**:
+   - Rol de base de datos: `workspace_coordinator_runtime`.
+   - Verifica existencia y estado activo del sujeto en `hermes_control.subject_entitlements`.
+   - Evalúa disponibilidad de cuota en `hermes_control.subject_quota_usage` e incrementa `reserved_units`.
+   - Cifra el mensaje del usuario con AES-256-GCM y lo persiste en `workspace_private.messages`.
+   - Crea la operación en `hermes_control.analysis_operations` con estado `reserved`.
+   - Emite un `executionToken` criptográfico vinculado al par `(operationId, subjectId)`.
+2. **TX2 (Despacho Protegido con CAS Lease)**:
+   - Verifica de manera atómica (Compare-And-Swap) que la operación continúe en `reserved`.
+   - Registra el lease de concurrencia en `hermes_control.concurrency_leases` con expiración estricta (TTL).
+   - Transiciona el estado a `provider_dispatch_started` e incrementa `provider_daily_usage`.
+   - **Despacha hacia el proveedor LLM fuera de la transacción de base de datos** para evitar bloqueos prolongados.
+   - Garantiza semántica *at-most-once*: ante fallas no controladas, la operación queda en `outcome_unknown`, requiriendo reconciliación cron o administrativa sin duplicar llamadas.
+3. **TX3 (Finalización Atómica y Cierre de Ciclo)**:
+   - Rol de base de datos: `workspace_coordinator_runtime`.
+   - Valida el `executionToken` y la propiedad del sujeto.
+   - Si la conversación fue cancelada o marcada para eliminación durante el vuelo del modelo, se ejecuta *drain-discard* (se contabiliza el costo pero se descarta la respuesta).
+   - Cifra la respuesta de MisharuDeep con AES-256-GCM y la persiste en `workspace_private.messages`.
+   - Transiciona la operación en `hermes_control.analysis_operations` a `completed_success`.
+   - Liquida la cuota: decrementa `reserved_units` e incrementa `committed_units`.
+   - Libera el lease en `hermes_control.concurrency_leases`.
+4. **Manejo de Replay e Idempotencia**:
+   - Reenvíos con la misma cabecera `Idempotency-Key` devuelven fielmente la respuesta ya descifrada sin re-invocar al LLM.
+   - Solicitudes concurrentes en vuelo reciben `HTTP 409 Conflict` con directiva de espera.
 
 ---
 
-## 4. Entorno e Instalación Local
+## 4. Estado de Base de Datos, Esquemas y Migraciones
 
-- **Entorno**: Node.js 22+, pnpm 11+, Next.js 15, React 19, TypeScript, PostgreSQL/Supabase, Drizzle ORM, Zod, Vitest.
+El repositorio contiene **59 migraciones canónicas** en `database/migrations/` (`0000_lowly_kat_farrell.sql` hasta `0058_hermes_commercial_waiver_role_isolation.sql`).
+
+### 4.1 Esquemas Principales
+- `complaints_private`: Libro de reclamaciones y auditoría.
+- `authorization`: Operadores internos, roles y asignación de capacidades administrativas.
+- `payments_private` / `payment_quotes`: Cotizaciones y pasarela de órdenes (Culqi).
+- `jurisprudence_internal`: Modelos internos de ingesta, expedientes editoriales y autorización institucional.
+- `jurisprudence_public`: Proyección pública optimizada para lectura, búsqueda y rate limiting por HMAC.
+- `hermes_control`: Mapeo de sujetos, derechos (`subject_entitlements`), cuotas (`subject_quota_usage`), operaciones de análisis (`analysis_operations`), leases, límites diarios, resoluciones administrativas (`administrative_resolutions`) y dispensas comerciales dual-control (`commercial_waiver_approvals`, `commercial_waiver_approval_events`).
+- `workspace_private`: Proyectos (`projects`), hilos conversacionales (`conversations`) y mensajes cifrados (`messages`).
+
+### 4.2 Roles de Ejecución Mínimo Privilegio (NOLOGIN, via `SET LOCAL ROLE`)
+- `workspace_coordinator_runtime`: Rol de coordinación cruzada autorizado exclusivamente sobre las tablas acopladas de `workspace_private` y `hermes_control`.
+- `workspace_private_runtime`: Operaciones directas sobre el espacio privado del usuario.
+- `hermes_control_runtime` / `hermes_control_admin_runtime`: Control de cuotas y liquidación administrativa.
+- `hermes_waiver_requester_runtime`: Rol específico de solicitud de dispensas comerciales (`0058`).
+- `hermes_waiver_approver_runtime`: Rol específico de aprobación dual-control de dispensas comerciales (`0058`).
+- `hermes_control_audit_owner`: Rol propietario de la función de trigger de auditoría de dispensas (`0058`), con permisos estrictos de inserción en el ledger inmutable de eventos.
+
+---
+
+## 5. Paquete PKG2-P2 (Implementación y Cierre en Git — HEAD 3aa6842)
+
+El paquete **PKG2-P2** (`feat(hermes): implement typed commercial waiver repository and transaction foundation`) se encuentra **COMMITTED** en el HEAD `3aa6842eba0bc07ce7bf38613ca425f19aebc4c5`, conteniendo exactamente los tres archivos validados:
+- `lib/hermes/control/hermes-commercial-waiver-contracts.ts` (blob `7f9485f33fe14daeceac68de91cc7a9828791426`)
+- `lib/hermes/control/hermes-commercial-waiver-repository.ts` (blob `0374087d73c6562af81c1c0c16f376dc1c0ea733`)
+- `tests/hermes-commercial-waiver-repository.test.ts` (blob `590a77fcdbe2860addb8b28be4a9b965676e4633`)
+
+**Evidencia y Estado de Verificación**:
+- `COMMITTED / SOURCE REVIEW PASSED / ISOLATED POSTGRESQL 17 PHYSICAL GATE PREVIOUSLY REPORTED AS PASSED`.
+- 30 pruebas unitarias en memoria pasando en `tests/hermes-commercial-waiver-repository.test.ts`.
+- Validación estática de tipos sin aserciones inseguras (`as any`, `@ts-ignore`).
+- Preservación estricta de `FailClosedHermesEvidenceVerifier` y cero acoplamiento prematuro al coordinador de liquidación positiva.
+- Invariante de aislamiento: el paquete no expone endpoints HTTP ni modifica la autoridad de los coordinadores en vuelo.
+- Paquetes posteriores PKG-3 a PKG-5 no están autorizados de forma anticipada.
+
+---
+
+## 6. Comandos de Validación Local
 
 ```bash
+# Instalación de dependencias (fuera del sandbox si se añaden paquetes)
 pnpm install
-pnpm dev
-```
 
-### Comandos de Validación
-```bash
-pnpm lint          # Verificación de código estático
-pnpm typecheck     # Verificación de tipos TypeScript
-pnpm test          # Pruebas unitarias y de integración
-pnpm build         # Construcción del bundle de producción
+# Verificación estática y de tipos
+pnpm lint
+pnpm typecheck
+
+# Suite de pruebas unitarias seguras (sin acceso a base de datos externa ni red)
+pnpm test tests/hermes-commercial-waiver-repository.test.ts --run
+pnpm test tests/hermes-administrative-contracts.test.ts --run
+pnpm test tests/hermes-commercial-waiver-dual-control-schema.test.ts --run
+pnpm test tests/hermes-commercial-waiver-role-isolation-schema.test.ts --run
+
+# Compilación de producción
+pnpm build
 ```
 
 ---
 
-## 5. Reglas Git / Gravity (Obligatorio)
+## 7. Reglas de Gobernanza Git y Gravity (Obligatorio)
 
-El agente de IA (Gravity):
-- Audita, implementa, prueba, corrige o documenta según lo expresamente autorizado.
-- **Deja los cambios únicamente en el working tree** para revisión humana.
-- **NUNCA ejecuta** `git add`, `git commit` ni `git push` sin autorización explícita.
-- **NO debe mutar** infraestructura de STAGING ni de PRODUCTION, bases de datos, Vercel, Supabase, Auth0, Culqi, migraciones remotas ni configuración de entorno salvo que la instrucción autorice expresamente esa acción exacta.
-- **NO altera** `.env` ni secretos, ni limpia artefactos históricos/scratch fuera de alcance.
+El desarrollo del proyecto opera bajo un modelo de gobernanza estricto entre el agente de IA (**Gravity**) y el operador humano:
 
-El flujo humano obligatorio es:
-1. Revisar el reporte de Gravity.
-2. `git status`
-3. `git diff`
-4. Staging manual selectivo.
-5. `git diff --cached`
-6. `git diff --check`
-7. Ejecutar las pruebas requeridas (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` según corresponda).
-8. `commit` manual.
+### 7.1 Rol y Restricciones de Gravity (IA)
+- **Gravity audita, implementa, prueba, corrige y reporta** exclusivamente dentro del alcance autorizado en cada instrucción.
+- **Gravity deja siempre los cambios en el working tree** para revisión humana previa.
+- **NUNCA ejecuta** operaciones no autorizadas de `git add`, `git commit` ni `git push`.
+- **NUNCA ejecuta** `git add .` (`NEVER USE git add .`).
+- **NUNCA ejecuta** mutaciones ni despliegues no autorizados en infraestructura de STAGING ni de PRODUCTION, bases de datos remotas, Vercel, Supabase, Auth0, Culqi, migraciones de base de datos ni modificaciones de secretos o configuración de entorno.
+- **NUNCA ejecuta** resets globales destructivos, comandos de limpieza indiscriminada (`git clean`) ni restauraciones destructivas (`git restore`) que descarten trabajo no respaldado.
+- **NUNCA introduce** supresiones inseguras de TypeScript (`@ts-ignore`, `@ts-nocheck`, `as any`, casts infundados o escapes de tipos) en el código de producción.
 
-**NUNCA USAR `git add .` (`NEVER USE git add .`)**
+### 7.2 Flujo Obligatorio del Operador Humano
+1. **Revisar el informe de Gravity**: evaluar los archivos modificados, pruebas reportadas y conclusiones.
+2. **Inspeccionar el working tree**: ejecutar `git status` y `git diff` para revisar cada línea modificada.
+3. **Staging manual, selectivo y explícito**: agregar únicamente los archivos validados de forma individual (`git add <archivo>`).
+4. **Revisión del índice**: ejecutar `git diff --cached` y `git diff --cached --check` para verificar exactamente qué se incluirá en el commit.
+5. **Ejecutar validaciones locales**: `pnpm lint`, `pnpm typecheck`, `pnpm test` y `pnpm build` según corresponda.
+6. **Commit manual**: el operador humano redacta el mensaje de commit y efectúa el commit final.
 
 ---
 
-## 6. Documentación Técnica Canónica (Fuentes de Verdad)
+## 8. Riesgos Arquitectónicos Conocidos y Próximos Hitos
 
+### 8.1 Riesgos / Bloqueos (P0 / P1 / P2)
+- **P0 — Falta de Adaptador LLM Real para Conversaciones**: `SimulatedWorkspaceConversationProvider` está aislado y bloqueado en producción/staging por diseño. Para desplegar MisharuDeep conversacional en `/app/asistente`, se debe implementar y autorizar un adaptador real (ej. OpenAI/Anthropic con grounding y filtrado de prompts) conectado a `PostgresWorkspaceConversationOrchestrator`.
+- **P1 — Billetera de Usuario y Recarga Inexistentes**: No existe un modelo de saldo/créditos de usuario final monetizable ni pasarela de pago para compra de cuotas de Hermes. El sistema opera actualmente con `monthly_quota` administrativa en `hermes_control.subject_entitlements`.
+- **P2 — Exposición Administrativa de Dispensas (PKG-3 Pendiente)**: Con PKG2-P2 formalmente commiteado, el repositorio tipado existe pero permanece desacoplado del flujo HTTP externo. La exposición de endpoints administrativos (`PKG-3`, `/api/admin/hermes/waivers`) requiere diseño y autorización explícita independiente.
+
+### 8.2 Siguiente Hito Recomendado
+- **Cierre formal de PKG2-P2 en Git alcanzado** (`3aa6842`).
+- **Definición de PKG-3**: Exposición HTTP controlada para el flujo de dispensas comerciales en `/api/admin/hermes/waivers` con doble operador autenticado (sujeto a autorización independiente).
+- **Diseño del Adaptador LLM Conversacional Real** para MisharuDeep en EVII, como prioridad independiente con su propio gate de arquitectura, reemplazando el simulador en entornos no-locales. (Nota: no confundir con EVII-05, que en el Master Plan corresponde a Proyectos).
+
+---
+
+## 9. Documentación Técnica Canónica (Fuentes de Verdad)
+
+### 9.1 Arquitectura, Identidad y Fronteras de Seguridad
 - Resumen del Sistema: [docs/architecture/system-overview.md](docs/architecture/system-overview.md)
-- Arquitectura Owl, Hermes y Espacio Virtual Inteligente: [docs/architecture/owl-hermes-architecture.md](docs/architecture/owl-hermes-architecture.md)
-- Fronteras de Seguridad, Auth y SEO-2A: [docs/architecture/security-boundaries.md](docs/architecture/security-boundaries.md)
+- Arquitectura Owl, Hermes, MisharuDeep y EVII: [docs/architecture/owl-hermes-architecture.md](docs/architecture/owl-hermes-architecture.md)
+- Fronteras de Seguridad, Roles PostgreSQL y Cifrado AES-256-GCM: [docs/architecture/security-boundaries.md](docs/architecture/security-boundaries.md)
 - Arquitectura de Autenticación y Áreas Privadas: [docs/auth-boundary-architecture.md](docs/auth-boundary-architecture.md)
 - Guard de Rutas Privadas (`/app` y `/admin`): [docs/workspace-route-guard.md](docs/workspace-route-guard.md)
-- Navegación Pública, de Acceso, Privada (`/app`) y Backoffice (`/admin`): [docs/public-workspace-navigation.md](docs/public-workspace-navigation.md)
 - Fronteras de Acceso del Producto: [docs/access-boundaries.md](docs/access-boundaries.md)
+- Navegación Pública, Privada (`/app`) y Backoffice (`/admin`): [docs/public-workspace-navigation.md](docs/public-workspace-navigation.md)
+- Contrato Funcional del Asistente Legal (MisharuDeep): [docs/assistant-functional-contract.md](docs/assistant-functional-contract.md)
 - Roadmap Técnico y Dirección Funcional Preliminar de Hermes: [docs/roadmap/technical-roadmap.md](docs/roadmap/technical-roadmap.md)
+
+### 9.2 Jurisprudencia (Carriles A y B)
 - Arquitectura de Jurisprudencia: [docs/architecture/jurisprudence-architecture.md](docs/architecture/jurisprudence-architecture.md)
 - Estado Detallado de Jurisprudencia: [docs/jurisprudence/current-status.md](docs/jurisprudence/current-status.md)
 - Ingestión Oficial de Jurisprudencia: [docs/jurisprudence/official-ingestion.md](docs/jurisprudence/official-ingestion.md)
 - Pipeline de Publicación de Jurisprudencia: [docs/jurisprudence/publication-pipeline.md](docs/jurisprudence/publication-pipeline.md)
+
+### 9.3 Servicios, Libro de Reclamaciones y Analítica
 - Estado Detallado de Servicios y Reencuadre `DEMAND-1`: [docs/services/current-status.md](docs/services/current-status.md)
 - Libro de Reclamaciones y Release Productivo (`L1`): [docs/complaints-production-release.md](docs/complaints-production-release.md)
 - Analítica Web y Modelo de Eventos: [docs/analytics-event-model.md](docs/analytics-event-model.md)
-- Freezes y Diseños Específicos de Hermes:
-  - [docs/hermes/HERMES-PROD-A2-FREEZE.md](docs/hermes/HERMES-PROD-A2-FREEZE.md)
-  - [docs/hermes/HERMES-PROD-A2.4-FREEZE.md](docs/hermes/HERMES-PROD-A2.4-FREEZE.md)
-  - [docs/hermes/HERMES-PROD-A2.5-DESIGN.md](docs/hermes/HERMES-PROD-A2.5-DESIGN.md)
-  - [docs/hermes/HERMES-PROD-A3.1-CONTROLS-DESIGN.md](docs/hermes/HERMES-PROD-A3.1-CONTROLS-DESIGN.md)
+
+### 9.4 Freezes Históricos y Diseños Específicos de Hermes
+- Congelamiento A2 de Hermes: [docs/hermes/HERMES-PROD-A2-FREEZE.md](docs/hermes/HERMES-PROD-A2-FREEZE.md)
+- Congelamiento A2.4 de Hermes: [docs/hermes/HERMES-PROD-A2.4-FREEZE.md](docs/hermes/HERMES-PROD-A2.4-FREEZE.md)
+- Diseño A2.5 de Hermes: [docs/hermes/HERMES-PROD-A2.5-DESIGN.md](docs/hermes/HERMES-PROD-A2.5-DESIGN.md)
+- Controles de Seguridad A3.1 de Hermes: [docs/hermes/HERMES-PROD-A3.1-CONTROLS-DESIGN.md](docs/hermes/HERMES-PROD-A3.1-CONTROLS-DESIGN.md)

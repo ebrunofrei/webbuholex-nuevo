@@ -1,64 +1,86 @@
 # System Overview
 
-Este documento describe la arquitectura vigente del sistema BúhoLex en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`, `HEAD 5763c5a` — `5763c5aeeebbc91a52edca1cd33f03a78000967a`) y su dirección funcional aprobada para el desarrollo del **Espacio Virtual Inteligente (`/app`)** y **Hermes**.
+Este documento describe la arquitectura vigente del sistema BúhoLex en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`, `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5`), incorporando el cierre formal de `PKG2-P2` (Repositorio tipado de dispensas comerciales de Hermes).
 
 ---
 
-## 1. Tecnologías Principales
+## 1. Identidad de Marca, Plataforma y Motor Cognitivo
+
+- **BúhoLex**: Plataforma digital jurídica e institucional.
+- **Espacio Virtual Inteligente (EVII, `/app`)**: Área privada y autenticada de trabajo del usuario (proyectos, conversaciones, documentos).
+- **MisharuDeep**: Identidad de cara al usuario del **agente jurídico cognitivo** (`/app/asistente/`).
+- **Hermes**: Motor interno de razonamiento, despacho a proveedores, control de cuotas, transacciones multi-esquema y dispensas administrativas (`lib/hermes/`, `hermes_control`). Hermes **no** es la identidad visible del asistente de cara al cliente.
+- **LitisBot**: Plataforma de litigio y LegalTech **independiente** (ADR-032). No forma parte de la experiencia directa de BúhoLex.
+
+---
+
+## 2. Tecnologías Principales
 
 - **Frontend / Framework**: Next.js 15 (App Router), React 19, TypeScript.
-- **Base de Datos y Autoridad de Autorización**: PostgreSQL (alojado en Supabase), estructurado con esquemas y roles de privilegio mínimo (`complaints_private`, `jurisprudence_internal`, `jurisprudence_public`, `hermes_control`, `authorization`, `payments_private`).
-- **Proveedores de Autenticación**: **Supabase Auth** (proveedor elegido para evolución) y **Auth0** (conservado por compatibilidad donde corresponda), bajo los contratos tipados `provider: "auth0" | "supabase"` y `AuthenticationProviderKind = "auth0_oidc" | "supabase_auth"`.
+- **Base de Datos y Autoridad de Autorización**: PostgreSQL (alojado en Supabase), estructurado con esquemas y roles de privilegio mínimo:
+  - `complaints_private`: Libro de reclamaciones y trazabilidad legal.
+  - `authorization`: Catálogo de operadores internos, roles y asignación de capacidades.
+  - `payments_private` / `payment_quotes`: Cotizaciones y órdenes de pago (Culqi).
+  - `jurisprudence_internal`: Ingestión editorial, expedientes y autorización de publicación.
+  - `jurisprudence_public`: Proyección pública optimizada y rate limits por HMAC.
+  - `hermes_control`: Mapeo canónico de sujetos, entitlements, contabilidad de cuotas, leases de concurrencia, operaciones de análisis, resoluciones administrativas y dispensas comerciales.
+  - `workspace_private`: Proyectos privados, hilos conversacionales y mensajes cifrados.
+- **Proveedores de Autenticación**: **Supabase Auth** (proveedor canónico de evolución) y **Auth0** (soporte por compatibilidad), bajo contratos tipados (`provider: "auth0" | "supabase"`, `AuthenticationProviderKind = "auth0_oidc" | "supabase_auth"`).
+- **Criptografía en Reposo**: Cifrado autenticado **AES-256-GCM** para todos los mensajes conversacionales en `workspace_private.messages` (cero texto plano).
 - **ORM / Query Builder**: Drizzle ORM.
 - **Validación Estructural**: Zod.
 - **Analítica Pública**: Vercel Web Analytics (`@vercel/analytics/react`).
-- **Testing**: Vitest.
+- **Testing**: Vitest (pruebas unitarias e integración en memoria/arnés PostgreSQL) y Playwright (pruebas E2E de navegador autenticado).
 
 ---
 
-## 2. Estado de Despliegue (`HEAD 5763c5a`)
+## 3. Estado de Despliegue y Línea Base de Evidencia
 
-- **Production**: **ACTIVO Y VERIFICADO** desde el commit `5763c5a` (`chore: publish legal document version 1.0`).
-  - **Proyecto Vercel**: `webbuholex-nuevo`
-  - **Dominio canónico**: `https://www.buholex.com` (`trailingSlash: false`)
-  - **Estado verificado**: `Status: Ready` · `Environment: Production` · `Current deployment`
-  - **Alcance verificado en Production**: home pública (`/`), `robots.txt`, `sitemap.xml`, Política de Privacidad V1.0 (`/privacidad`), Términos y Condiciones V1.0 (`/terminos`), Aviso de Cookies V1.0 (`/cookies`) —los tres con timestamp congelado `2026-10-28T22:15:28-05:00`—, Libro de Reclamaciones V2 (`/libro-de-reclamaciones`), protección de `/app` y `/admin` (`HTTP 307` redirect hacia `/iniciar-sesion?returnTo=%2Fapp` y `/iniciar-sesion?returnTo=%2Fadmin` con cabecera `X-Robots-Tag: noindex, nofollow, noarchive`), y **Vercel Web Analytics** recibiendo tráfico real (primera verificación operativa observada: `Visitors: 1`, `Page Views: 5` en `/`, `/cookies`, `/libro-de-reclamaciones`, `/privacidad` y `/terminos`, registrada como evidencia de activación operativa y no como métrica permanente).
-- **Estado de Evolución de la Plataforma**: **EN DESARROLLO ACTIVO**. El deployment en Production corresponde al corte funcional alcanzado en `5763c5a` y no significa que la plataforma esté terminada. El objetivo prioritario siguiente es completar el **Espacio Virtual Inteligente (`/app`)** y **Hermes** hasta alcanzar un circuito operativo y monetizable completo.
+- **Production (`https://www.buholex.com`)**: Despliegue activo y verificado correspondiente a la línea base pública `5763c5a`:
+  - Home pública (`/`), `robots.txt`, `sitemap.xml`, documentos legales V1.0 (`/privacidad`, `/terminos`, `/cookies`), Libro de Reclamaciones V2 (`/libro-de-reclamaciones`), protección `HTTP 307` con `X-Robots-Tag: noindex, nofollow, noarchive` sobre `/app` y `/admin`, y Vercel Web Analytics recibiendo tráfico real.
+- **Evolución del Repositorio hacia `HEAD 3aa6842`**:
+  - Implementación completa del espacio de trabajo privado en base de datos (`workspace_private`, migraciones `0045` a `0054`).
+  - Orquestación conversacional segura en tres fases (TX1 reserva atómica, TX2 despacho protegido con CAS lease, TX3 finalización con cifrado AES-256-GCM y compromiso de cuota).
+  - Frontend autenticado de **MisharuDeep** en `/app/asistente` (`HermesAssistantInterface`) y gestor de **Proyectos** en `/app/proyectos` (`HermesProjectsManager`).
+  - Esquema y roles de liquidación administrativa y dispensas comerciales dual-control (migraciones `0056` a `0058`).
+  - Paquete `PKG2-P2` commiteado (`3aa6842`): repositorio tipado de dispensas comerciales (`hermes-commercial-waiver-repository.ts`), con 30 pruebas unitarias en memoria y gate físico aislado en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni endpoints HTTP.
 
 ---
 
-## 3. Zonas y Fronteras del Sistema
+## 4. Zonas y Fronteras del Sistema
 
-### 3.1 Zona Pública (`https://www.buholex.com`)
-Interfaces accesibles sin autenticación orientadas a adquisición, información institucional, catálogo de servicios y cumplimiento normativo:
-- Portada institucional (`/`), Servicios (`/servicios`, `/servicios/[slug]`), Consulta Profesional (`/consulta-profesional`), Nosotros (`/nosotros`), Contacto (`/contacto`), Explorar (`/explorar`) y vista informativa del Asistente (`/asistente`, `/espacio`).
-- Superficie de cumplimiento legal (`L1`): Privacidad V1.0 (`/privacidad`), Términos V1.0 (`/terminos`), Cookies V1.0 (`/cookies`) y Libro de Reclamaciones V2 (`/libro-de-reclamaciones` + `POST /api/complaints`).
-- Fundamento de crawlability (`SEO-2A`): `robots.txt` (`Allow: /`, `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`) y `sitemap.xml` público.
+### 4.1 Zona Pública (`https://www.buholex.com`)
+- Portada institucional (`/`), Servicios (`/servicios`, `/servicios/[slug]`), Consulta Profesional (`/consulta-profesional`), Nosotros (`/nosotros`), Contacto (`/contacto`), Explorar (`/explorar`).
+- Orientación institucional preliminar (`/asistente` e `/espacio`): vistas informativas sin ejecución de modelos ni consumo de saldo.
+- Cumplimiento normativo (`L1`): Privacidad, Términos, Cookies V1.0 y Libro de Reclamaciones V2.
+- Crawlability pública (`SEO-2A`): `robots.txt` y `sitemap.xml`.
 
-### 3.2 Área Privada del Cliente (`/app` — Espacio Virtual Inteligente)
-- Corresponde al **Espacio Virtual Inteligente** del usuario autenticado y constituye el **principal frente funcional pendiente**.
-- Protegida en `middleware.ts` y `app/app/layout.tsx` (`requireWorkspaceSession("/app")`) con redirección `HTTP 307` hacia `/iniciar-sesion?returnTo=%2Fapp` y cabecera `X-Robots-Tag: noindex, nofollow, noarchive`.
-- Al `HEAD 5763c5a`, el layout privado (`app/app/layout.tsx`) renderiza el shell autenticado `WorkspaceShell` (`WorkspaceHeader` + `WorkspaceNavigation` alimentado desde `workspaceNavigation` en `data/navigation.ts`), con la siguiente clasificación exacta por ruta bajo `app/app/**`:
-  - **Vistas `WorkspacePlaceholder`**: `/app` (`Inicio`), `/app/asistente` (`Asistente`), `/app/proyectos` (`Proyectos`), `/app/jurisprudencia` (`Jurisprudencia asistida`), `/app/documentos` (`Documentos`), `/app/automatizaciones` (`Automatizaciones`), `/app/biblioteca` (`Biblioteca`), `/app/productos` (`Productos`), `/app/servicios` (`Servicios`) y `/app/cuenta` (`Cuenta`).
-  - **Rutas server-side de compatibilidad y redirección** (no renderizan `WorkspacePlaceholder`): `/app/reclamos` y `/app/reclamos/[complaintId]` (verifican `authorizeAdminComplaintsRead()` y redirigen a `/admin/reclamos*` o `/app`), y `/app/admin/sandbox/culqi-token` (responde `notFound()` fuera de `preview`/`development`, verifica `authorizeAdminPaymentsWrite()` y redirige a `/admin/sandbox/culqi-token` o `/app`).
+### 4.2 Área Privada del Cliente (`/app` — Espacio Virtual Inteligente)
+- Protegida por `middleware.ts` y `app/app/layout.tsx` (`requireWorkspaceSession("/app")`), con redirección `HTTP 307` hacia `/iniciar-sesion?returnTo=%2Fapp` y cabecera `X-Robots-Tag: noindex, nofollow, noarchive`.
+- **Rutas operativas en código**:
+  - `/app/asistente`: Interfaz de **MisharuDeep** con alternancia estricta de alcance (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, y renderizado de mensajes descifrados.
+  - `/app/proyectos`: Gestor de proyectos privados (`HermesProjectsManager`), enlace directo a MisharuDeep y archivo de expedientes.
+- **Rutas con `WorkspacePlaceholder`**: `/app` (`Inicio`), `/app/jurisprudencia`, `/app/documentos`, `/app/automatizaciones`, `/app/biblioteca`, `/app/productos`, `/app/servicios`, `/app/cuenta`.
+- **Rutas de guardia/compatibilidad**: `/app/reclamos/*` y `/app/admin/sandbox/culqi-token` (evalúan permisos server-side y redirigen a `/admin/*`).
 
-### 3.3 Área Interna de Operadores (`/admin` — Backoffice)
-- Aislada estrictamente del workspace del cliente (`3cde264`, `8b16999`).
-- Protegida mediante sesión autenticada (`requireWorkspaceSession("/admin")`) **más** resolución de elegibilidad de operador en PostgreSQL (`resolveAdminOperatorEligibility` sobre `schema authorization`).
-- **Principio inmutable**: una sesión autenticada de cliente nunca equivale a autorización de operador interno; la autoridad central de autorización reside en PostgreSQL, sin depender conceptualmente de `auth.uid()`.
+### 4.3 Área Interna de Operadores (`/admin` — Backoffice)
+- Aislada estrictamente del workspace del cliente.
+- Requiere sesión autenticada (`requireWorkspaceSession("/admin")`) **más** resolución de operador activo en PostgreSQL (`resolveAdminOperatorEligibility` sobre `authorization`).
+- Funcionalidades: gestión de reclamos (`/admin/reclamos`), resoluciones administrativas de Hermes (`POST /api/admin/hermes/resolutions`) y sandbox de pagos (`/admin/sandbox/culqi-token`).
+- **Principio inmutable**: una sesión de usuario de `/app` jamás otorga privilegios de operador en `/admin`.
 
-### 3.4 Jurisprudencia (Dos Carriles Diferenciados)
-1. **Carril A — Jurisprudencia Pública**: fuente pública/indexable y futuro motor de adquisición SEO (`/jurisprudencia`, `/jurisprudencia/[slug]`). Cuenta con ingesta canónica de producción implementada (`e4bb9fa`, `lib/jurisprudence/jurisprudence-production-ingestion.ts`) y un piloto real ya ingerido en Production (`1417-2005-AA/TC`). La publicación dinámica general y la verificación física completa del workflow institucional de governance/publication runtime mantienen trabajo pendiente.
-2. **Carril B — Jurisprudencia dentro de Hermes**: capacidad cognitiva autenticada implementada en `POST /api/jurisprudence/interpret` (sobre slugs de la proyección pública con controles en `hermes_control`) y dirección futura para que Hermes consulte jurisprudencia como herramienta/RAG integrada dentro del Espacio Virtual Inteligente.
+### 4.4 Jurisprudencia
+1. **Carril A — Jurisprudencia Pública**: fuente indexable y motor SEO (`/jurisprudencia`, `/jurisprudencia/[slug]`), con piloto real ingerido en producción (`1417-2005-AA/TC`).
+2. **Carril B — Interpretación Jurisprudencial Hermes**: endpoint autenticado `POST /api/jurisprudence/interpret` sobre resoluciones públicas publicadas, con grounding verbatim, binding `A1.13B` y deduplicación en `hermes_control`.
 
-### 3.5 Owl y Hermes (Núcleo Cognitivo del Espacio Virtual Inteligente)
-- **Estado implementado al `HEAD 5763c5a`**:
-  - **Owl**: admisión estructural simulada en `POST /api/owl/admission` (sin LLM real ni persistencia de conversación).
-  - **Hermes (`HERMES-PROD-A2` a `A3.1`)**: runtime real de interpretación jurisprudencial autenticada (`POST /api/jurisprudence/interpret`), adaptador OpenAI (`lib/hermes/adapters/openai-hermes-adapter.ts`), orquestador con grounding verbatim y `A1.13B` reference binding, preservación segura de intención (`/jurisprudencia/<slug>?intent=analyze`) y capa de control PostgreSQL `hermes_control` (`0041`–`0043`) con idempotencia por operación, deduplicación activa, leases de concurrencia, techo diario de llamadas y cron reconciliador.
-- **Dirección funcional aprobada**:
-  - **Hermes NO será simplemente un chatbot ni una página aislada**: será progresivamente el **Sistema Operativo Cognitivo** del Espacio Virtual Inteligente (`/app`).
-  - La complejidad técnica quedará detrás de Hermes para que el usuario interactúe principalmente con conversación, proyectos, documentos, conocimiento, jurisprudencia, herramientas, automatizaciones, agentes y futuras capacidades profesionales.
-  - Ver detalle y clasificación estricta `EXISTENTE` / `PARCIAL` / `PLANEADO` en [docs/architecture/owl-hermes-architecture.md](owl-hermes-architecture.md).
+### 4.5 Owl y Hermes (Gobernanza Cognitiva)
+- **Owl**: Admisión estructural preliminar (`POST /api/owl/admission`) sin persistencia ni LLM real.
+- **Hermes**: Motor de control transaccional, rate limiting, reserva de cuotas y coordinación multi-esquema entre `workspace_private` y `hermes_control`.
+- **Gobernanza Cognitiva Inmutable**:
+  - `Untrusted content never becomes system policy`
+  - `LLM proposes` · `Application verifies` · `Domain decides` · `Guards permit or reject`
+  - `LLM citation != verified citation`
+
 
 ---
 

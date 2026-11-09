@@ -1,40 +1,45 @@
 # Guard de rutas del workspace (`/app`) y backoffice (`/admin`)
 
-Este documento registra el comportamiento vigente de protección de rutas privadas en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD 5763c5a`.
+Este documento registra el comportamiento vigente de protección de rutas privadas en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (cierre de PKG2-P2).
 
 ---
 
 ## 1. Rutas del Espacio Virtual Inteligente (`/app`)
 
 - **Distinción entre navegación privada y árbol físico de rutas**:
-  - Las diez rutas de `workspaceNavigation` son las rutas funcionales representadas en la navegación privada del workspace. **No constituyen una lista exhaustiva de todas las rutas físicamente presentes bajo `app/app/**`.**
+  - Las diez rutas de `workspaceNavigation` (`data/navigation.ts`) son las rutas funcionales representadas en la navegación privada del workspace. **No constituyen una lista exhaustiva de todas las rutas físicamente presentes bajo `app/app/**`.**
 - **Protección de sesión**:
   - `middleware.ts` y `app/app/layout.tsx` (`requireWorkspaceSession("/app")`) exigen sesión autenticada válida (`provider: "auth0" | "supabase"`).
   - Sin sesión autenticada, toda solicitud redirige con `HTTP 307` a `/iniciar-sesion?returnTo=<ruta-interna-saneada>`.
-- **Clasificación exacta de rutas bajo `app/app/**` al `HEAD 5763c5a`**:
-  1. **A. Rutas principales del workspace — `WorkspacePlaceholder`**:
-     - `/app`
-     - `/app/asistente`
-     - `/app/proyectos`
-     - `/app/jurisprudencia`
-     - `/app/documentos`
-     - `/app/automatizaciones`
-     - `/app/biblioteca`
-     - `/app/productos`
-     - `/app/servicios`
-     - `/app/cuenta`
-  2. **B. Rutas especiales en `/app` — NO `WorkspacePlaceholder`**:
+- **Clasificación exacta de rutas bajo `app/app/**` al `HEAD 3aa6842`**:
+  1. **A. Rutas funcionales operativas con componentes dedicados (NO `WorkspacePlaceholder`)**:
+     - `/app/asistente`: Renderiza `HermesAssistantInterface` bajo la identidad visible **MisharuDeep** (agente jurídico cognitivo). Permite alternancia de contexto (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, envío atómico y recepción de mensajes cifrados en reposo.
+     - `/app/proyectos`: Renderiza `HermesProjectsManager` para administración de proyectos privados y enlace directo hacia MisharuDeep (`/app/asistente?projectId=...`).
+  2. **B. Rutas principales con `WorkspacePlaceholder`**:
+     - `/app` (`Inicio`)
+     - `/app/jurisprudencia` (`Jurisprudencia asistida`)
+     - `/app/documentos` (`Documentos`)
+     - `/app/automatizaciones` (`Automatizaciones`)
+     - `/app/biblioteca` (`Biblioteca`)
+     - `/app/productos` (`Productos`)
+     - `/app/servicios` (`Servicios`)
+     - `/app/cuenta` (`Cuenta`)
+  3. **C. Rutas especiales en `/app` — Guards de compatibilidad/redirección (NO `WorkspacePlaceholder`)**:
      - `/app/reclamos`
      - `/app/reclamos/[complaintId]`
-     - Son redirecciones server-side de compatibilidad/autorización que evalúan `authorizeAdminComplaintsRead()` y redirigen a la ruta correspondiente `/admin/reclamos...` o de vuelta a `/app`.
-  3. **C. Ruta especial de preview/development — NO `WorkspacePlaceholder`**:
+     - Son redirecciones server-side de compatibilidad/autorización que evalúan `authorizeAdminComplaintsRead()` y redirigen a la ruta correspondiente `/admin/reclamos...` o devuelven al usuario a `/app`.
+  4. **D. Ruta especial de preview/development — NO `WorkspacePlaceholder`**:
      - `/app/admin/sandbox/culqi-token`
      - Es una ruta server-side de guard/compatibilidad que:
        - devuelve `notFound()` fuera de `preview`/`development` tal como está implementada;
        - verifica la autorización correspondiente de admin/payments (`authorizeAdminPaymentsWrite()`);
        - redirige a `/admin/sandbox/culqi-token` o `/app` según corresponda.
+- **Identidades y Separación**:
+  - **MisharuDeep**: Agente de cara al cliente en `/app/asistente`.
+  - **Hermes**: Motor transaccional y de razonamiento interno (`lib/hermes/`, `hermes_control`).
+  - **LitisBot**: Producto independiente (ADR-032).
 - **Prioridad de desarrollo**:
-  - Completar la operatividad de las rutas principales de `/app` (el **Espacio Virtual Inteligente** con **Hermes** como núcleo cognitivo) es el objetivo prioritario del desarrollo activo actual.
+  - Tras consolidar la interfaz de MisharuDeep en `/app/asistente` y Proyectos en `/app/proyectos`, el frente prioritario es la habilitación de un adaptador LLM real para conversaciones de producción/staging (reemplazando el simulador de desarrollo), seguido de la integración del circuito de créditos/billetera monetizable.
 
 ---
 

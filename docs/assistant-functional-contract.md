@@ -1,4 +1,7 @@
-# Contrato funcional — Asistente Legal BúhoLex
+# Contrato funcional — Asistente Legal BúhoLex (MisharuDeep)
+
+> [!NOTE]
+> **Identidad de Producto**: Este contrato define las reglas de comportamiento, fuentes y límites de responsabilidad del agente jurídico cognitivo de BúhoLex, denominado en el producto como **MisharuDeep** (`/app/asistente/`), orquestado internamente por el motor **Hermes** (`lib/hermes/`) y estrictamente diferenciado del producto independiente LitisBot (ADR-032) y de la vista informativa pública `/asistente` (ADR-033).
 
 ## Propósito y alcance
 
