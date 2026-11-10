@@ -141,7 +141,7 @@ describe("HermesAssistantInterface Component", () => {
     expect(screen.getByText(/Casación N° 2229-2008-Lambayeque/i)).toBeInTheDocument();
     expect(screen.getByText(/La posesión debe ser pacífica/i)).toBeInTheDocument();
 
-    const citationLink = screen.getByRole("link", { name: /Ver documento oficial/i });
+    const citationLink = screen.getByRole("link", { name: /Abrir enlace de referencia/i });
     expect(citationLink).toHaveAttribute("href", "https://jurisprudencia.pj.gob.pe/pleno-2");
     expect(citationLink).toHaveAttribute("target", "_blank");
     expect(citationLink).toHaveAttribute("rel", "noopener noreferrer");
@@ -228,7 +228,7 @@ describe("HermesAssistantInterface Component", () => {
       expect(screen.getByText("Análisis completado conforme a la ley aplicable.")).toBeInTheDocument();
     });
 
-    expect(screen.queryByText(/Fuentes y Citas Recuperadas/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Referencias citadas por el asistente/i)).not.toBeInTheDocument();
   });
 
   it("handles outcome_unknown (504) safely WITHOUT auto-retrying", async () => {

@@ -17,6 +17,8 @@ import type {
   DecryptedWorkspaceAssistantMessageDto,
   DecryptedWorkspaceUserMessageDto,
 } from "@/lib/workspace/hermes-client-types";
+import { CognitiveMessageCard } from "./cognitive/cognitive-message-card";
+import { ConsultationStarters } from "./cognitive/consultation-starters";
 import styles from "./hermes-assistant-interface.module.css";
 
 function generateClientUuid(): string {
@@ -587,6 +589,42 @@ export function HermesAssistantInterface() {
     setCreatingConversationLoading(false);
   };
 
+  // Canonical Draft and Idempotency Change Policy (HERMES-IDEMPOTENCY-01 / EVII-04-COGNITIVE-UI-01A-R1)
+  const handleDraftChange = (newText: string) => {
+    setInputText(newText);
+    if (!selectedConversationId) return;
+
+    draftsByConversationRef.current.set(selectedConversationId, newText);
+
+    const pendingRetry = pendingRetriesByConversationRef.current.get(selectedConversationId);
+    if (pendingRetry) {
+      if (newText.trim() === pendingRetry.text) {
+        // Intentionally retrying the SAME unchanged message: preserve exact idempotency key
+        setCurrentIdempotencyKey(pendingRetry.key);
+        idempotencyKeysByConversationRef.current.set(selectedConversationId, pendingRetry.key);
+      } else {
+        // User modified the text to a different logical message: rotate to fresh key
+        const freshKey = generateClientUuid();
+        setCurrentIdempotencyKey(freshKey);
+        idempotencyKeysByConversationRef.current.set(selectedConversationId, freshKey);
+        pendingRetriesByConversationRef.current.delete(selectedConversationId);
+        dispatchErrorsByConversationRef.current.delete(selectedConversationId);
+        setDispatchError(null);
+      }
+    }
+  };
+
+  // Consultation Starter Handler (EVII-04-COGNITIVE-UI-01A)
+  const handleSelectStarter = (starterPrompt: string) => {
+    if (!selectedConversationId || isProcessing) return;
+    handleDraftChange(starterPrompt);
+
+    const textarea = document.getElementById("hermes-message-input");
+    if (textarea instanceof HTMLTextAreaElement) {
+      textarea.focus();
+    }
+  };
+
   // Send Message Dispatch Handler
   const handleSendMessage = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -986,6 +1024,11 @@ export function HermesAssistantInterface() {
                 Plantee su consulta jurídica a continuación. MisharuDeep procesará su solicitud con
                 fundamentos normativos y citas jurisprudenciales recuperadas.
               </p>
+              <ConsultationStarters
+                scopeKind={scopeKind}
+                onSelectStarter={handleSelectStarter}
+                disabled={isProcessing}
+              />
             </div>
           ) : (
             messages.map((msg) => {
@@ -1006,52 +1049,11 @@ export function HermesAssistantInterface() {
                   {isUser ? (
                     <div className={styles.userBubble}>{msg.content}</div>
                   ) : (
-                    <div className={styles.assistantBubble}>
-                      <div className={styles.assistantBubbleContent}>{msg.content}</div>
-
-                      {/* Provider model metadata badge */}
-                      {msg.response?.providerModel && (
-                        <div className={styles.modelTag}>
-                          Modelo: {msg.response.providerModel.provider} / {msg.response.providerModel.model}
-                        </div>
-                      )}
-
-                      {/* Authentic Retrieved Citations ONLY */}
-                      {msg.response?.citations && msg.response.citations.length > 0 && (
-                        <div className={styles.citationsBox}>
-                          <h4 className={styles.citationsTitle}>
-                            Fuentes y Citas Recuperadas ({msg.response.citations.length})
-                          </h4>
-                          {msg.response.citations.map((cite, index) => (
-                            <div key={index} className={styles.citationCard}>
-                              <span className={styles.citationTitle}>{cite.title}</span>
-                              {(cite.documentNumber || cite.year || cite.source) && (
-                                <div className={styles.citationDetails}>
-                                  {cite.documentNumber && <span>Doc: {cite.documentNumber}</span>}
-                                  {cite.year && <span>Año: {cite.year}</span>}
-                                  {cite.source && <span>Fuente: {cite.source}</span>}
-                                </div>
-                              )}
-                              {cite.excerpt && (
-                                <blockquote className={styles.citationExcerpt}>
-                                  “{cite.excerpt}”
-                                </blockquote>
-                              )}
-                              {cite.url && (
-                                <a
-                                  href={cite.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className={styles.citationLink}
-                                >
-                                  Ver documento oficial ↗
-                                </a>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <CognitiveMessageCard
+                      turnSequence={msg.turnSequence}
+                      response={msg.response}
+                      fallbackContent={msg.content}
+                    />
                   )}
                 </article>
               );
@@ -1082,24 +1084,7 @@ export function HermesAssistantInterface() {
                 : "Plantee su consulta jurídica o análisis jurisprudencial..."
             }
             value={inputText}
-            onChange={(e) => {
-              const val = e.target.value;
-              setInputText(val);
-              if (selectedConversationId) {
-                draftsByConversationRef.current.set(selectedConversationId, val);
-                const pendingRetry = pendingRetriesByConversationRef.current.get(selectedConversationId);
-                if (pendingRetry) {
-                  if (val.trim() !== pendingRetry.text) {
-                    const freshKey = generateClientUuid();
-                    setCurrentIdempotencyKey(freshKey);
-                    idempotencyKeysByConversationRef.current.set(selectedConversationId, freshKey);
-                    pendingRetriesByConversationRef.current.delete(selectedConversationId);
-                    dispatchErrorsByConversationRef.current.delete(selectedConversationId);
-                    setDispatchError(null);
-                  }
-                }
-              }
-            }}
+            onChange={(e) => handleDraftChange(e.target.value)}
             disabled={!selectedConversationId || isProcessing}
             maxLength={20000}
             rows={3}

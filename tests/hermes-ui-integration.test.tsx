@@ -169,13 +169,13 @@ describe("Hermes End-to-End UI Integration Flow", () => {
     });
 
     // Verify citations rendering without fabricating any citation
-    expect(screen.getByText("Fuentes y Citas Recuperadas (1)")).toBeInTheDocument();
+    expect(screen.getByText("Referencias citadas por el asistente (1)")).toBeInTheDocument();
     expect(screen.getByText("STC Exp. N° 00728-2008-PHC/TC (Caso Giuliana Llamoja)")).toBeInTheDocument();
     expect(screen.getByText("Doc: 00728-2008-PHC/TC")).toBeInTheDocument();
     expect(screen.getByText(/Tribunal Constitucional del Perú/i)).toBeInTheDocument();
     expect(screen.getByText(/El derecho a la debida motivación de las resoluciones judiciales garantiza/i)).toBeInTheDocument();
 
-    const link = screen.getByRole("link", { name: /Ver documento oficial/i });
+    const link = screen.getByRole("link", { name: /Abrir enlace de referencia/i });
     expect(link).toHaveAttribute("href", "https://www.tc.gob.pe/jurisprudencia/2008/00728-2008-HC.html");
   });
 
