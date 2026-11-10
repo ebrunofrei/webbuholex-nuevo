@@ -57,6 +57,7 @@ import {
   type WorkspaceConversationManagementService,
   type WorkspacePrivateRoleRunner,
 } from "./workspace-conversation-management-service";
+import type { JurisprudencePublicEvidencePort } from "@/types/jurisprudence-evidence";
 
 export interface WorkspaceConversationOrchestratorPort {
   processConversationMessage(
@@ -70,6 +71,7 @@ export interface WorkspaceConversationRuntime {
   readonly subjectRepository: HermesSubjectRepository;
   readonly simulatedProvider: SimulatedWorkspaceConversationProvider;
   readonly managementService?: WorkspaceConversationManagementService | undefined;
+  readonly evidencePort?: JurisprudencePublicEvidencePort | undefined;
 }
 
 export interface WorkspaceConversationManagementRuntime {
@@ -103,6 +105,8 @@ export interface WorkspaceConversationRuntimeDependencies {
   readonly contextLimits?: WorkspaceConversationContextLimits | undefined;
   readonly now?: (() => Date) | undefined;
   readonly env?: Partial<NodeJS.ProcessEnv> | undefined;
+  readonly evidencePort?: JurisprudencePublicEvidencePort | undefined;
+  readonly evidenceAdapter?: JurisprudencePublicEvidencePort | undefined;
 }
 
 export function createWorkspaceConversationRuntime(
@@ -213,6 +217,19 @@ export function createWorkspaceConversationRuntime(
   let orchestrator = dependencies.orchestrator;
   let simulatedProvider = dependencies.simulatedProvider;
 
+  // Fail-closed physical runtime activation gate
+  const enableEvidenceRequested =
+    env.WORKSPACE_CONVERSATION_ENABLE_EVIDENCE !== undefined &&
+    env.WORKSPACE_CONVERSATION_ENABLE_EVIDENCE.trim().toLowerCase() === "true";
+
+  if (enableEvidenceRequested) {
+    throw new WorkspaceConversationConfigError(
+      "jurisprudence_evidence_activation_blocked: Evidence bridge runtime activation is blocked pending physical database timeout and pool acquisition governance"
+    );
+  }
+
+  const evidencePort = dependencies.evidencePort ?? dependencies.evidenceAdapter;
+
   if (!orchestrator) {
     const tx1Service =
       dependencies.tx1Service ??
@@ -271,6 +288,7 @@ export function createWorkspaceConversationRuntime(
       coordinator,
       encryptionKey,
       encryptionKeyVersion,
+      ...(evidencePort !== undefined ? { evidencePort } : {}),
       ...(dependencies.contextLimits !== undefined
         ? { contextLimits: dependencies.contextLimits }
         : {}),
@@ -321,6 +339,7 @@ export function createWorkspaceConversationRuntime(
     orchestrator,
     subjectRepository,
     simulatedProvider,
+    ...(evidencePort !== undefined ? { evidencePort } : {}),
     get managementService(): WorkspaceConversationManagementService {
       return resolveManagementService();
     },

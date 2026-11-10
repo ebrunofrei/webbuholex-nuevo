@@ -80,12 +80,20 @@ export class PostgresJurisprudencePublicEvidenceAdapter implements Jurisprudence
 
     const nowIso = this.#getNow().toISOString();
 
-    if (page.total === 0 || page.items.length === 0) {
+    if (page.total === 0 && page.items.length === 0) {
       return {
         status: "empty",
         items: [],
         totalMatched: 0,
         retrievedAt: nowIso,
+      };
+    }
+
+    if (page.total === 0 || page.items.length === 0 || page.total < page.items.length) {
+      return {
+        status: "read_unavailable",
+        error: "La proyección pública retornó metadatos de paginación contradictorios.",
+        cause: `inconsistent_pagination_metadata: total=${page.total}, itemsCount=${page.items.length}`,
       };
     }
 

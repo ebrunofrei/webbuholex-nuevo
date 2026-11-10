@@ -7,6 +7,14 @@
  */
 
 import { z } from "zod";
+import type {
+  JurisprudencePublicEvidenceItem,
+  JurisprudencePublicEvidenceProvenance,
+} from "@/types/jurisprudence-evidence";
+import {
+  validateCanonicalSlug,
+  validateSafeUrl,
+} from "@/lib/schemas/jurisprudence-evidence";
 import {
   workspaceAssistantResponseContentSchema,
   type WorkspaceAssistantResponseContent,
@@ -76,6 +84,14 @@ export interface WorkspaceConversationTechnicalMetadata {
   readonly totalHistoryTurns: number;
   readonly contextCharacters: number;
   readonly truncated: boolean;
+  readonly evidenceStatus?:
+    | "success"
+    | "empty"
+    | "invalid_query"
+    | "read_unavailable"
+    | "error"
+    | undefined;
+  readonly evidenceCount?: number | undefined;
 }
 
 export interface WorkspaceConversationProviderPayload {
@@ -93,6 +109,7 @@ export interface WorkspaceConversationProviderPayload {
   };
   readonly config: WorkspaceConversationExecutionConfig;
   readonly metadata: WorkspaceConversationTechnicalMetadata;
+  readonly evidence?: readonly JurisprudencePublicEvidenceItem[] | undefined;
 }
 
 export interface WorkspaceConversationLoadedContext {
@@ -225,6 +242,61 @@ function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
+export function isJurisprudencePublicEvidenceProvenance(
+  val: unknown
+): val is JurisprudencePublicEvidenceProvenance {
+  if (!isRecord(val)) {
+    return false;
+  }
+  return (
+    val.sourceKind === "jurisprudencia_public_projection" &&
+    val.recordFoundInPublicProjection === true &&
+    val.passageIndependentlyVerified === false &&
+    val.legalClaimSupportedByPassage === false
+  );
+}
+
+export function isJurisprudencePublicEvidenceItem(
+  val: unknown
+): val is JurisprudencePublicEvidenceItem {
+  if (!isRecord(val)) {
+    return false;
+  }
+  if (
+    typeof val.canonicalSlug !== "string" ||
+    typeof val.canonicalPath !== "string" ||
+    typeof val.title !== "string" ||
+    typeof val.caseTitle !== "string" ||
+    typeof val.caseNumber !== "string" ||
+    (val.resolutionNumber !== null && typeof val.resolutionNumber !== "string") ||
+    typeof val.resolutionType !== "string" ||
+    typeof val.institutionName !== "string" ||
+    typeof val.issuingBody !== "string" ||
+    typeof val.matter !== "string" ||
+    typeof val.issuedAt !== "string" ||
+    (val.summary !== null && typeof val.summary !== "string") ||
+    typeof val.sourceName !== "string" ||
+    (val.publicSourceUrl !== null && typeof val.publicSourceUrl !== "string") ||
+    typeof val.retrievedAt !== "string" ||
+    !isJurisprudencePublicEvidenceProvenance(val.provenance)
+  ) {
+    return false;
+  }
+
+  const slugValidation = validateCanonicalSlug(val.canonicalSlug);
+  if (!slugValidation.success) {
+    return false;
+  }
+  if (val.canonicalPath !== `/jurisprudencia/${slugValidation.slug}`) {
+    return false;
+  }
+  if (val.publicSourceUrl !== null && validateSafeUrl(val.publicSourceUrl) === null) {
+    return false;
+  }
+
+  return true;
+}
+
 export function isWorkspaceConversationProviderPayload(
   val: unknown
 ): val is WorkspaceConversationProviderPayload {
@@ -253,6 +325,14 @@ export function isWorkspaceConversationProviderPayload(
   }
   if (!Array.isArray(val.history)) {
     return false;
+  }
+  if (val.evidence !== undefined) {
+    if (!Array.isArray(val.evidence)) {
+      return false;
+    }
+    if (!val.evidence.every(isJurisprudencePublicEvidenceItem)) {
+      return false;
+    }
   }
   return true;
 }

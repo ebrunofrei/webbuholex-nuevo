@@ -61,6 +61,11 @@ import {
   WORKSPACE_CONVERSATION_FEATURE,
   type WorkspaceTx1ExecutionResult,
 } from "./workspace-conversation-types";
+import type {
+  JurisprudencePublicEvidencePort,
+  JurisprudencePublicEvidenceItem,
+} from "@/types/jurisprudence-evidence";
+import { extractEvidenceSearchQuery } from "./workspace-conversation-query-extractor";
 
 export interface WorkspaceConversationOrchestratorDependencies {
   readonly tx1Service: PostgresWorkspaceTx1Service;
@@ -72,6 +77,7 @@ export interface WorkspaceConversationOrchestratorDependencies {
   readonly contextLimits?: WorkspaceConversationContextLimits | undefined;
   readonly now?: (() => Date) | undefined;
   readonly onReplayLocked?: (() => Promise<void> | void) | undefined;
+  readonly evidencePort?: JurisprudencePublicEvidencePort | undefined;
 }
 
 interface ResolvedContextLimits {
@@ -89,6 +95,7 @@ export class PostgresWorkspaceConversationOrchestrator {
   readonly #contextLimits: ResolvedContextLimits;
   readonly #now: () => Date;
   readonly #onReplayLocked?: (() => Promise<void> | void) | undefined;
+  readonly #evidencePort?: JurisprudencePublicEvidencePort | undefined;
 
   constructor(deps: WorkspaceConversationOrchestratorDependencies) {
     if (!deps.tx1Service) {
@@ -140,6 +147,7 @@ export class PostgresWorkspaceConversationOrchestrator {
     };
     this.#now = deps.now ?? (() => new Date());
     this.#onReplayLocked = deps.onReplayLocked;
+    this.#evidencePort = deps.evidencePort;
   }
 
   /**
@@ -772,6 +780,52 @@ export class PostgresWorkspaceConversationOrchestrator {
       };
     }
 
+    // V.B. Bounded Public Jurisprudence Evidence Retrieval Hook (Pre-TX2, Non-transactional, Graceful Degradation)
+    let retrievedEvidence: readonly JurisprudencePublicEvidenceItem[] | undefined = undefined;
+    let evidenceStatus:
+      | "success"
+      | "empty"
+      | "invalid_query"
+      | "read_unavailable"
+      | "error"
+      | undefined = undefined;
+    let evidenceCount: number | undefined = undefined;
+
+    if (this.#evidencePort) {
+      const extractedQuery = extractEvidenceSearchQuery(persistedUserText);
+      if (!extractedQuery) {
+        evidenceStatus = "invalid_query";
+      } else {
+        try {
+          const outcome = await this.#evidencePort.searchEvidence({
+            text: extractedQuery,
+            maxResults: 3,
+          });
+
+          switch (outcome.status) {
+            case "success":
+              retrievedEvidence = outcome.items;
+              evidenceStatus = "success";
+              evidenceCount = outcome.items.length;
+              break;
+            case "empty":
+              retrievedEvidence = [];
+              evidenceStatus = "empty";
+              evidenceCount = 0;
+              break;
+            case "invalid_query":
+              evidenceStatus = "invalid_query";
+              break;
+            case "read_unavailable":
+              evidenceStatus = "read_unavailable";
+              break;
+          }
+        } catch {
+          evidenceStatus = "error";
+        }
+      }
+    }
+
     // VI. Build Typed Provider Payload
     const providerPayload: WorkspaceConversationProviderPayload = {
       operation: {
@@ -792,7 +846,10 @@ export class PostgresWorkspaceConversationOrchestrator {
         totalHistoryTurns: contextResult.totalHistoryTurns,
         contextCharacters: contextResult.contextCharacters,
         truncated: contextResult.truncated,
+        ...(evidenceStatus !== undefined ? { evidenceStatus } : {}),
+        ...(evidenceCount !== undefined ? { evidenceCount } : {}),
       },
+      ...(retrievedEvidence !== undefined ? { evidence: retrievedEvidence } : {}),
     };
 
     // VII. TX2: Atomic Lease Acquisition & Dispatch

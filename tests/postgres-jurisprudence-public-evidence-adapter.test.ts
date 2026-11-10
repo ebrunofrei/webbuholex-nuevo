@@ -439,8 +439,8 @@ describe("EVII-04-EVIDENCE-BRIDGE-E1-R1: PostgresJurisprudencePublicEvidenceAdap
     });
   });
 
-  describe("VI. Empty result handling", () => {
-    it("returns explicit empty status when no records match without fabricating data", async () => {
+  describe("VI. Empty result handling and pagination consistency", () => {
+    it("returns explicit empty status when BOTH total and items.length are zero", async () => {
       const repo = new TestJurisprudencePublicReadRepository({
         search: async () => ({
           items: [],
@@ -465,6 +465,91 @@ describe("EVII-04-EVIDENCE-BRIDGE-E1-R1: PostgresJurisprudencePublicEvidenceAdap
         expect(outcome.items).toEqual([]);
         expect(outcome.totalMatched).toBe(0);
         expect(outcome.retrievedAt).toBe("2026-11-09T18:00:00.000Z");
+      }
+    });
+
+    it("returns read_unavailable when total > 0 but items array is empty (contradictory metadata)", async () => {
+      const repo = new TestJurisprudencePublicReadRepository({
+        search: async () => ({
+          items: [],
+          total: 5,
+          page: 1,
+          pageSize: 5,
+          totalPages: 1,
+        }),
+      });
+
+      const adapter = new PostgresJurisprudencePublicEvidenceAdapter({
+        repository: repo,
+      });
+
+      const outcome = await adapter.searchEvidence({
+        text: "debido proceso",
+      });
+
+      expect(outcome.status).toBe("read_unavailable");
+      if (outcome.status === "read_unavailable") {
+        expect(outcome.error).toContain("metadatos de paginación contradictorios");
+        expect(outcome.cause).toContain("inconsistent_pagination_metadata");
+        expect(outcome.cause).toContain("total=5");
+        expect(outcome.cause).toContain("itemsCount=0");
+      }
+    });
+
+    it("returns read_unavailable when total === 0 but items array is non-empty (contradictory metadata)", async () => {
+      const repo = new TestJurisprudencePublicReadRepository({
+        search: async () => ({
+          items: [sampleSearchItem],
+          total: 0,
+          page: 1,
+          pageSize: 5,
+          totalPages: 1,
+        }),
+      });
+
+      const adapter = new PostgresJurisprudencePublicEvidenceAdapter({
+        repository: repo,
+      });
+
+      const outcome = await adapter.searchEvidence({
+        text: "debido proceso",
+      });
+
+      expect(outcome.status).toBe("read_unavailable");
+      if (outcome.status === "read_unavailable") {
+        expect(outcome.error).toContain("metadatos de paginación contradictorios");
+        expect(outcome.cause).toContain("inconsistent_pagination_metadata");
+        expect(outcome.cause).toContain("total=0");
+        expect(outcome.cause).toContain("itemsCount=1");
+      }
+    });
+
+    it("returns read_unavailable when total is less than items.length (contradictory metadata)", async () => {
+      const repo = new TestJurisprudencePublicReadRepository({
+        search: async () => ({
+          items: [
+            sampleSearchItem,
+            { ...sampleSearchItem, slug: "tc-00124-2024-pa" },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 5,
+          totalPages: 1,
+        }),
+      });
+
+      const adapter = new PostgresJurisprudencePublicEvidenceAdapter({
+        repository: repo,
+      });
+
+      const outcome = await adapter.searchEvidence({
+        text: "debido proceso",
+      });
+
+      expect(outcome.status).toBe("read_unavailable");
+      if (outcome.status === "read_unavailable") {
+        expect(outcome.error).toContain("metadatos de paginación contradictorios");
+        expect(outcome.cause).toContain("inconsistent_pagination_metadata");
       }
     });
   });
