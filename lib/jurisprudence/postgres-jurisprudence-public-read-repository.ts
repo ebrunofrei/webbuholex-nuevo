@@ -19,6 +19,7 @@ export interface JurisprudenceCanonicalRecordReference {
 
 export type PostgresJurisprudencePublicReadRepositoryDependencies = {
   getReadDatabase: () => PostgresJsDatabase<typeof schema>;
+  statementTimeoutMs?: number;
 };
 
 export class PostgresJurisprudencePublicReadRepository {
@@ -27,11 +28,15 @@ export class PostgresJurisprudencePublicReadRepository {
   constructor(deps?: Partial<PostgresJurisprudencePublicReadRepositoryDependencies>) {
     this.#deps = {
       getReadDatabase: deps?.getReadDatabase ?? getJurisprudencePublicReadDatabase,
+      ...(deps?.statementTimeoutMs !== undefined ? { statementTimeoutMs: deps.statementTimeoutMs } : {}),
     };
   }
 
   async search(query: JurisprudencePublicSearchQuery): Promise<JurisprudencePublicSearchPage> {
     const db = this.#deps.getReadDatabase();
+    const roleOptions = this.#deps.statementTimeoutMs !== undefined
+      ? { statementTimeoutMs: this.#deps.statementTimeoutMs }
+      : undefined;
 
     return await withJurisprudencePublicReadRole(db, async (tx) => {
       const conditions = [];
@@ -149,11 +154,14 @@ export class PostgresJurisprudencePublicReadRepository {
         pageSize: query.pageSize,
         totalPages,
       };
-    });
+    }, roleOptions);
   }
 
   async getBySlug(slug: string): Promise<JurisprudencePublicProjectionDetail | null> {
     const db = this.#deps.getReadDatabase();
+    const roleOptions = this.#deps.statementTimeoutMs !== undefined
+      ? { statementTimeoutMs: this.#deps.statementTimeoutMs }
+      : undefined;
 
     return await withJurisprudencePublicReadRole(db, async (tx) => {
       const rows = await tx
@@ -199,13 +207,16 @@ export class PostgresJurisprudencePublicReadRepository {
         officialHtmlUrl: row.officialHtmlUrl ?? null,
         officialPdfUrl: row.officialPdfUrl ?? null,
       };
-    });
+    }, roleOptions);
   }
 
   async findCanonicalReferenceBySlug(
     slug: string
   ): Promise<JurisprudenceCanonicalRecordReference | null> {
     const db = this.#deps.getReadDatabase();
+    const roleOptions = this.#deps.statementTimeoutMs !== undefined
+      ? { statementTimeoutMs: this.#deps.statementTimeoutMs }
+      : undefined;
 
     return await withJurisprudencePublicReadRole(db, async (tx) => {
       const rows = await tx
@@ -227,6 +238,6 @@ export class PostgresJurisprudencePublicReadRepository {
         recordId: row.recordId,
         recordVersion: row.recordVersion,
       };
-    });
+    }, roleOptions);
   }
 }

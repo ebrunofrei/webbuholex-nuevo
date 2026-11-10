@@ -282,6 +282,32 @@ export function readJurisprudencePublicReadDatabaseConfig(
   };
 }
 
+export type JurisprudenceEvidenceDatabaseRuntimeConfig = Omit<DatabaseRuntimeConfig, "prepare"> & {
+  readonly prepare: boolean;
+};
+
+export function readJurisprudenceEvidenceDatabaseConfig(
+  source: Readonly<Record<string, string | undefined>> = process.env
+): JurisprudenceEvidenceDatabaseRuntimeConfig {
+  const url = source.DATABASE_JURISPRUDENCE_READ_URL;
+  if (!url) {
+    throw new Error("jurisprudence_evidence_database_configuration_missing");
+  }
+
+  const result = pgUrlSchema.safeParse(url);
+  if (!result.success) {
+    throw new Error("jurisprudence_evidence_database_configuration_invalid");
+  }
+
+  return {
+    url: result.data,
+    maxConnections: 1,
+    idleTimeoutSeconds: 20,
+    connectTimeoutSeconds: 5,
+    prepare: false, // Explicitly set prepare: false for transaction pooler compatibility (port 6543)
+  };
+}
+
 export type JurisprudencePublicWriteDatabaseRuntimeConfig = DatabaseRuntimeConfig;
 
 export function readJurisprudencePublicWriteDatabaseConfig(

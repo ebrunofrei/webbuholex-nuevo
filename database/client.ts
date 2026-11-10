@@ -20,6 +20,8 @@ import {
   readAuthorizationDatabaseConfig,
   JurisprudencePublicReadDatabaseRuntimeConfig,
   readJurisprudencePublicReadDatabaseConfig,
+  JurisprudenceEvidenceDatabaseRuntimeConfig,
+  readJurisprudenceEvidenceDatabaseConfig,
   JurisprudencePublicWriteDatabaseRuntimeConfig,
   readJurisprudencePublicWriteDatabaseConfig,
   JurisprudenceInternalDatabaseRuntimeConfig,
@@ -69,6 +71,8 @@ type DatabaseGlobal = typeof globalThis & {
   __buholexComplaintsAdminDetailReadClient__?: DatabaseClientBundle;
   __buholexAuthorizationClient__?: DatabaseClientBundle;
   __buholexJurisprudencePublicReadClient__?: DatabaseClientBundle;
+  __buholexJurisprudenceEvidenceClient__?: DatabaseClientBundle | undefined;
+  __buholexJurisprudenceEvidenceConfig__?: JurisprudenceEvidenceDatabaseRuntimeConfig | undefined;
   __buholexJurisprudencePublicWriteClient__?: DatabaseClientBundle;
   __buholexJurisprudenceInternalClient__?: DatabaseClientBundle;
   __buholexJurisprudenceOutboxClient__?: DatabaseClientBundle;
@@ -244,6 +248,77 @@ export function getJurisprudencePublicReadDatabase(): PostgresJsDatabase<typeof 
     g.__buholexJurisprudencePublicReadClient__ = createJurisprudencePublicReadDatabaseClient(config);
   }
   return g.__buholexJurisprudencePublicReadClient__.db;
+}
+
+export function createJurisprudenceEvidenceDatabaseClient(
+  config: JurisprudenceEvidenceDatabaseRuntimeConfig
+): DatabaseClientBundle {
+  const sql = postgres(config.url, {
+    max: config.maxConnections,
+    idle_timeout: config.idleTimeoutSeconds,
+    connect_timeout: config.connectTimeoutSeconds,
+    prepare: config.prepare,
+    ssl: "require",
+  });
+  const db = drizzle(sql, { schema });
+  return { sql, db };
+}
+
+export type JurisprudenceEvidenceDatabaseClientFactory = (
+  config: JurisprudenceEvidenceDatabaseRuntimeConfig
+) => DatabaseClientBundle;
+
+let jurisprudenceEvidenceClientFactory: JurisprudenceEvidenceDatabaseClientFactory =
+  createJurisprudenceEvidenceDatabaseClient;
+
+export function setJurisprudenceEvidenceClientFactoryForTesting(
+  factory?: JurisprudenceEvidenceDatabaseClientFactory
+): void {
+  jurisprudenceEvidenceClientFactory = factory ?? createJurisprudenceEvidenceDatabaseClient;
+}
+
+export function getJurisprudenceEvidenceDatabase(
+  config?: JurisprudenceEvidenceDatabaseRuntimeConfig
+): PostgresJsDatabase<typeof schema> {
+  return getJurisprudenceEvidenceDatabaseClientBundle(config).db;
+}
+
+export function getJurisprudenceEvidenceDatabaseClientBundle(
+  config?: JurisprudenceEvidenceDatabaseRuntimeConfig
+): DatabaseClientBundle {
+  const resolvedConfig = config ?? readJurisprudenceEvidenceDatabaseConfig();
+  const g = globalThis as DatabaseGlobal;
+
+  if (g.__buholexJurisprudenceEvidenceClient__) {
+    if (config !== undefined && g.__buholexJurisprudenceEvidenceConfig__ !== undefined) {
+      const active = g.__buholexJurisprudenceEvidenceConfig__;
+      if (
+        config.url !== active.url ||
+        config.maxConnections !== active.maxConnections ||
+        config.idleTimeoutSeconds !== active.idleTimeoutSeconds ||
+        config.connectTimeoutSeconds !== active.connectTimeoutSeconds ||
+        config.prepare !== active.prepare
+      ) {
+        throw new Error("jurisprudence_evidence_client_configuration_conflict");
+      }
+    }
+    return g.__buholexJurisprudenceEvidenceClient__;
+  }
+
+  g.__buholexJurisprudenceEvidenceConfig__ = resolvedConfig;
+  g.__buholexJurisprudenceEvidenceClient__ = jurisprudenceEvidenceClientFactory(resolvedConfig);
+  return g.__buholexJurisprudenceEvidenceClient__;
+}
+
+export async function closeJurisprudenceEvidenceClientForTesting(): Promise<void> {
+  const g = globalThis as DatabaseGlobal;
+  const bundle = g.__buholexJurisprudenceEvidenceClient__;
+  delete g.__buholexJurisprudenceEvidenceClient__;
+  delete g.__buholexJurisprudenceEvidenceConfig__;
+
+  if (bundle && typeof bundle.sql.end === "function") {
+    await bundle.sql.end({ timeout: 1 });
+  }
 }
 
 export function createJurisprudencePublicWriteDatabaseClient(config: JurisprudencePublicWriteDatabaseRuntimeConfig): DatabaseClientBundle {

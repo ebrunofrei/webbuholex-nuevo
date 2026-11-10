@@ -86,14 +86,43 @@ export async function withComplaintsAdminDetailReadRole<T>(
 
 export type JurisprudenceTransaction = PgTransaction<PostgresJsQueryResultHKT, typeof schema, ExtractTablesWithRelations<typeof schema>>;
 
+export interface JurisprudencePublicReadRoleOptions {
+  readonly statementTimeoutMs?: number | undefined;
+}
+
+export const MIN_STATEMENT_TIMEOUT_MS = 1;
+export const MAX_STATEMENT_TIMEOUT_MS = 60000;
+
+export function validateStatementTimeoutMs(timeoutMs: unknown): number {
+  if (
+    typeof timeoutMs !== "number" ||
+    !Number.isInteger(timeoutMs) ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs < MIN_STATEMENT_TIMEOUT_MS ||
+    timeoutMs > MAX_STATEMENT_TIMEOUT_MS
+  ) {
+    throw new Error("invalid_statement_timeout_milliseconds");
+  }
+  return timeoutMs;
+}
+
 export async function withJurisprudencePublicReadRole<
   T,
   TTx extends JurisprudenceRoleTransactionScope = JurisprudenceTransaction,
 >(
   db: JurisprudenceRoleDatabaseScope<TTx>,
-  callback: (tx: TTx) => Promise<T>
+  callback: (tx: TTx) => Promise<T>,
+  options?: JurisprudencePublicReadRoleOptions
 ): Promise<T> {
+  const validatedTimeoutMs =
+    options?.statementTimeoutMs !== undefined
+      ? validateStatementTimeoutMs(options.statementTimeoutMs)
+      : undefined;
+
   return await db.transaction(async (tx) => {
+    if (validatedTimeoutMs !== undefined) {
+      await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${validatedTimeoutMs}`));
+    }
     // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
     await tx.execute(sql`SET LOCAL ROLE jurisprudence_public_read_runtime`);
     return await callback(tx);

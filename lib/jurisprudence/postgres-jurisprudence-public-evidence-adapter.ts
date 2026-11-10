@@ -1,5 +1,7 @@
 import "server-only";
 
+import { getJurisprudenceEvidenceDatabase } from "@/database/client";
+import { JurisprudenceEvidencePoolGuard, getDefaultJurisprudenceEvidencePoolGuard } from "@/lib/jurisprudence/jurisprudence-evidence-pool-guard";
 import { PostgresJurisprudencePublicReadRepository } from "@/lib/jurisprudence/postgres-jurisprudence-public-read-repository";
 import {
   jurisprudenceEvidenceQuerySchema,
@@ -24,6 +26,7 @@ import type { JurisprudencePublicProjectionDetail } from "@/types/jurisprudence"
 export interface PostgresJurisprudencePublicEvidenceAdapterDependencies {
   readonly repository: JurisprudencePublicReadRepositoryContract;
   readonly getNow?: () => Date;
+  readonly poolGuard?: JurisprudenceEvidencePoolGuard;
 }
 
 /**
@@ -40,10 +43,17 @@ export interface PostgresJurisprudencePublicEvidenceAdapterDependencies {
 export class PostgresJurisprudencePublicEvidenceAdapter implements JurisprudencePublicEvidencePort {
   readonly #repository: JurisprudencePublicReadRepositoryContract;
   readonly #getNow: () => Date;
+  readonly #poolGuard: JurisprudenceEvidencePoolGuard;
 
   constructor(deps?: Partial<PostgresJurisprudencePublicEvidenceAdapterDependencies>) {
-    this.#repository = deps?.repository ?? new PostgresJurisprudencePublicReadRepository();
+    this.#repository =
+      deps?.repository ??
+      new PostgresJurisprudencePublicReadRepository({
+        getReadDatabase: getJurisprudenceEvidenceDatabase,
+        statementTimeoutMs: 2500,
+      });
     this.#getNow = deps?.getNow ?? (() => new Date());
+    this.#poolGuard = deps?.poolGuard ?? getDefaultJurisprudenceEvidencePoolGuard();
   }
 
   async searchEvidence(rawQuery: JurisprudenceEvidenceQuery): Promise<JurisprudenceEvidenceSearchOutcome> {
@@ -68,9 +78,11 @@ export class PostgresJurisprudencePublicEvidenceAdapter implements Jurisprudence
 
     let page: JurisprudencePublicSearchPage;
     try {
-      page = await this.#repository.search(searchQuery);
+      page = await this.#poolGuard.run(async () => {
+        return await this.#repository.search(searchQuery);
+      });
     } catch (error) {
-      const cause = error instanceof Error ? error.message : String(error);
+      const cause = this.#mapFailureCause(error);
       return {
         status: "read_unavailable",
         error: "No fue posible consultar la proyección pública de jurisprudencia.",
@@ -133,9 +145,11 @@ export class PostgresJurisprudencePublicEvidenceAdapter implements Jurisprudence
 
     let detail: JurisprudencePublicProjectionDetail | null;
     try {
-      detail = await this.#repository.getBySlug(validSlug);
+      detail = await this.#poolGuard.run(async () => {
+        return await this.#repository.getBySlug(validSlug);
+      });
     } catch (error) {
-      const cause = error instanceof Error ? error.message : String(error);
+      const cause = this.#mapFailureCause(error);
       return {
         status: "read_unavailable",
         error: "No fue posible recuperar el detalle del registro público de jurisprudencia.",
@@ -260,5 +274,58 @@ export class PostgresJurisprudencePublicEvidenceAdapter implements Jurisprudence
         legalClaimSupportedByPassage: false,
       },
     };
+  }
+  #mapFailureCause(error: unknown): string {
+    if (error instanceof Error) {
+      if (error.message === "evidence_pool_acquisition_timeout") {
+        return "evidence_pool_acquisition_timeout";
+      }
+
+      const code =
+        "code" in error && typeof error.code === "string"
+          ? error.code
+          : undefined;
+
+      const message = error.message.toLowerCase();
+
+      if (code === "57014" || message.includes("57014")) {
+        if (
+          message.includes("statement timeout") ||
+          message.includes("canceling statement due to statement timeout")
+        ) {
+          return "evidence_statement_timeout";
+        }
+        return "evidence_read_unavailable";
+      }
+
+      if (message.includes("statement timeout") || message.includes("statement_timeout")) {
+        return "evidence_statement_timeout";
+      }
+
+      if (
+        code === "ECONNREFUSED" ||
+        code === "ECONNRESET" ||
+        code === "ETIMEDOUT" ||
+        code === "EPIPE" ||
+        code === "ENOTFOUND" ||
+        message.includes("connect_timeout") ||
+        message.includes("econnrefused") ||
+        message.includes("econnreset") ||
+        message.includes("connection refused") ||
+        message.includes("connection reset")
+      ) {
+        return "evidence_connection_timeout";
+      }
+
+      if (
+        (code === "25P02" && message.includes("rollback")) ||
+        message.includes("rollback failed") ||
+        message.includes("transaction rollback failed")
+      ) {
+        return "evidence_rollback_failed";
+      }
+    }
+
+    return "evidence_read_unavailable";
   }
 }

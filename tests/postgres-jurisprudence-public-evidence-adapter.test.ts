@@ -656,14 +656,14 @@ describe("EVII-04-EVIDENCE-BRIDGE-E1-R1: PostgresJurisprudencePublicEvidenceAdap
       expect(outcome.status).toBe("read_unavailable");
       if (outcome.status === "read_unavailable") {
         expect(outcome.error).toContain("No fue posible consultar la proyección pública");
-        expect(outcome.cause).toContain("ECONNRESET");
+        expect(outcome.cause).toBe("evidence_connection_timeout");
       }
     });
 
     it("does NOT silently convert getBySlug failure into not_found", async () => {
       const repo = new TestJurisprudencePublicReadRepository({
         getBySlug: async () => {
-          throw new Error("Database timeout after 5000ms");
+          throw new Error("canceling statement due to statement timeout (57014)");
         },
       });
 
@@ -676,7 +676,7 @@ describe("EVII-04-EVIDENCE-BRIDGE-E1-R1: PostgresJurisprudencePublicEvidenceAdap
       expect(outcome.status).toBe("read_unavailable");
       if (outcome.status === "read_unavailable") {
         expect(outcome.error).toContain("No fue posible recuperar el detalle");
-        expect(outcome.cause).toContain("Database timeout");
+        expect(outcome.cause).toBe("evidence_statement_timeout");
       }
     });
   });
