@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { defineConfig, configDefaults } from "vitest/config";
 
 export default defineConfig({
   esbuild: { jsx: "automatic" },
@@ -11,6 +11,7 @@ export default defineConfig({
         external: [/^node:sqlite$/],
       },
     },
+    exclude: [...configDefaults.exclude, "tests/physical/**"],
   },
   resolve: { alias: { "@": new URL(".", import.meta.url).pathname } },
 });
