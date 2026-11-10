@@ -1,3 +1,5 @@
-import { WorkspacePlaceholder } from "@/components/workspace/workspace-placeholder";
+import { redirect } from "next/navigation";
 
-export default function WorkspaceServicesPage() { return <WorkspacePlaceholder title="Servicios" description="Seguimiento futuro de servicios efectivamente contratados." />; }
+export default function WorkspaceServicesPage() {
+  redirect("/servicios");
+}

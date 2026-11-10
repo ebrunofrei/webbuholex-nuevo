@@ -33,9 +33,17 @@ describe("separación de shells y menús", () => {
     const { container } = render(<WorkspaceShell navigationItems={workspaceNavigation}><p>Contenido aislado de prueba</p></WorkspaceShell>);
     expect(screen.getByRole("navigation", { name: "Navegación del espacio privado" })).toBeInTheDocument();
     expect(container.querySelector('a[href="/app/proyectos"]')).toBeInTheDocument();
+    expect(container.querySelector('a[href="/app/herramientas"]')).toBeInTheDocument();
+    expect(container.querySelector('a[href="/app/servicios"]')).toBeNull();
+    expect(container.querySelector('a[href="/app/productos"]')).toBeNull();
+    expect(screen.getByText("Herramientas")).toBeInTheDocument();
+    expect(screen.queryByText("Productos")).not.toBeInTheDocument();
     expect(container.querySelector('a[href="/explorar"]')).toBeNull();
     expect(container.textContent).not.toMatch(/Bienvenido,|plan actual|créditos disponibles|historial reciente|avatar/i);
     expect(workspaceNavigation.every((item) => item.accessLevel === "authenticated" || item.accessLevel === "premium")).toBe(true);
+    expect(workspaceNavigation.some((item) => item.id === "workspace-tools" && item.label === "Herramientas")).toBe(true);
+    expect(workspaceNavigation.some((item) => item.id === "workspace-services" || item.id === "workspace-products")).toBe(false);
+    expect(publicNavigation.some((item) => item.id === "services" && item.href === "/servicios")).toBe(true);
   });
 
   it("/espacio es una explicación pública sin herramientas privadas", () => {

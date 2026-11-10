@@ -1,3 +1,5 @@
-import { WorkspacePlaceholder } from "@/components/workspace/workspace-placeholder";
+import { redirect } from "next/navigation";
 
-export default function WorkspaceProductsPage() { return <WorkspacePlaceholder title="Productos" description="Acceso futuro a productos adquiridos, sin compras ni entregas simuladas." />; }
+export default function WorkspaceProductsPage() {
+  redirect("/app/herramientas");
+}

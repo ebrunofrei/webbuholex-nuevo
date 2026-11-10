@@ -25,8 +25,7 @@ export const workspaceNavigation: readonly NavigationItem[] = [
   { id: "workspace-documents", label: "Documentos", href: "/app/documentos/", accessLevel: "authenticated", visibility: "reserved", icon: "documents", activeMatch: "prefix" },
   { id: "workspace-automation", label: "Automatizaciones", href: "/app/automatizaciones/", accessLevel: "premium", visibility: "reserved", icon: "automation", activeMatch: "prefix" },
   { id: "workspace-library", label: "Biblioteca", href: "/app/biblioteca/", accessLevel: "authenticated", visibility: "reserved", icon: "library", activeMatch: "prefix" },
-  { id: "workspace-products", label: "Productos", href: "/app/productos/", accessLevel: "authenticated", visibility: "reserved", icon: "products", activeMatch: "prefix" },
-  { id: "workspace-services", label: "Servicios", href: "/app/servicios/", accessLevel: "authenticated", visibility: "reserved", icon: "services", activeMatch: "prefix" },
+  { id: "workspace-tools", label: "Herramientas", href: "/app/herramientas/", accessLevel: "authenticated", visibility: "reserved", icon: "tools", activeMatch: "prefix" },
   { id: "workspace-account", label: "Cuenta", href: "/app/cuenta/", accessLevel: "authenticated", visibility: "reserved", icon: "account", activeMatch: "prefix" },
 ] as const;
 

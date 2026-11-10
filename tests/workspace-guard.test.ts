@@ -11,7 +11,7 @@ vi.mock("@/lib/auth/auth0", () => ({
   }
 }));
 
-const privateRoutes = ["app", "asistente", "proyectos", "jurisprudencia", "documentos", "automatizaciones", "biblioteca", "productos", "servicios", "cuenta"] as const;
+const privateRoutes = ["app", "asistente", "proyectos", "jurisprudencia", "documentos", "automatizaciones", "biblioteca", "herramientas", "productos", "servicios", "cuenta"] as const;
 
 describe("guard del espacio privado", () => {
   it("mantiene autenticación sin configurar y sin identidad simulada", async () => {
@@ -36,7 +36,7 @@ describe("guard del espacio privado", () => {
     expect(parsed.searchParams.get("returnTo")).toBe("/app");
   });
 
-  it("reserva las diez rutas y aplica el guard antes del shell", () => {
+  it("reserva las rutas privadas y aplica el guard antes del shell", () => {
     for (const route of privateRoutes) { const file = route === "app" ? "app/app/page.tsx" : `app/app/${route}/page.tsx`; expect(existsSync(file)).toBe(true); }
     const layout = readFileSync("app/app/layout.tsx", "utf8");
     expect(layout.indexOf("requireWorkspaceSession")).toBeLessThan(layout.indexOf("<WorkspaceShell"));
