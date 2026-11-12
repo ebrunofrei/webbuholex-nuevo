@@ -75,23 +75,36 @@ describe("P3-I2-B1 Isolated Evidence Ledger Migrations & Drizzle Config (Static 
     expect(configSource).not.toContain("postgres://");
   });
 
-  it("isolates database/evidence-ledger/migrations and begins its own journal at idx 0 without touching shared migrations 0000..0058", () => {
+  it("isolates database/evidence-ledger/migrations and begins its own journal at idx 0..1 without touching shared migrations 0000..0058", () => {
     const dirEntries = fs.readdirSync(LEDGER_MIGRATIONS_DIR).sort();
-    expect(dirEntries).toEqual(["0000_evidence_dispatch_ledger.sql", "meta"]);
+    expect(dirEntries).toEqual([
+      "0000_evidence_dispatch_ledger.sql",
+      "0001_evidence_dispatch_ledger_privileges.sql",
+      "meta",
+    ]);
 
     const metaEntries = fs.readdirSync(path.resolve(LEDGER_MIGRATIONS_DIR, "meta")).sort();
     expect(metaEntries).toEqual(["_journal.json"]);
 
     const parsedJournal = journalSchema.parse(JSON.parse(journalRaw));
-    expect(parsedJournal.entries).toHaveLength(1);
+    expect(parsedJournal.entries).toHaveLength(2);
     const firstEntry = parsedJournal.entries[0];
     expect(firstEntry).toBeDefined();
     expect(firstEntry?.idx).toBe(0);
     expect(firstEntry?.tag).toBe("0000_evidence_dispatch_ledger");
     expect(firstEntry?.breakpoints).toBe(true);
 
-    const expectedSqlFile = path.resolve(LEDGER_MIGRATIONS_DIR, `${firstEntry?.tag ?? ""}.sql`);
-    expect(fs.existsSync(expectedSqlFile)).toBe(true);
+    const secondEntry = parsedJournal.entries[1];
+    expect(secondEntry).toBeDefined();
+    expect(secondEntry?.idx).toBe(1);
+    expect(secondEntry?.tag).toBe("0001_evidence_dispatch_ledger_privileges");
+    expect(secondEntry?.breakpoints).toBe(true);
+    expect(secondEntry?.when).toBeGreaterThan(firstEntry?.when ?? 0);
+
+    for (const entry of parsedJournal.entries) {
+      const expectedSqlFile = path.resolve(LEDGER_MIGRATIONS_DIR, `${entry.tag}.sql`);
+      expect(fs.existsSync(expectedSqlFile)).toBe(true);
+    }
 
     // Shared migration folder & journal remain completely untouched (0000..0058, no 0059)
     const parsedSharedJournal = journalSchema.parse(JSON.parse(sharedJournalRaw));
