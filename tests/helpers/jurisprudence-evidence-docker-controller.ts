@@ -44,8 +44,12 @@ import {
 // SECTION IV: DOCKER ENDPOINT TRUST
 // =========================================================================
 
-export const EXPECTED_DOCKER_CONTEXT = "desktop-linux" as const;
-export const EXPECTED_DOCKER_ENDPOINT = "npipe:////./pipe/dockerDesktopLinuxEngine" as const;
+import {
+  EXPECTED_DOCKER_CONTEXT,
+  EXPECTED_DOCKER_ENDPOINT,
+} from "@/lib/evidence-ledger/contracts/evidence-ledger-primitives";
+
+export { EXPECTED_DOCKER_CONTEXT, EXPECTED_DOCKER_ENDPOINT };
 export const EXPECTED_DOCKER_IMAGE_TAG = EVIDENCE_TEST_DOCKER_IMAGE;
 
 export class DisposableDockerControllerError extends Error {

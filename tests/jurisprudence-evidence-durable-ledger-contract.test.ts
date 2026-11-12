@@ -3036,7 +3036,14 @@ describe("EVII-04 P2-I2-P3-I1 — Pure Durable Dispatch Ledger Contract", () => 
 
     it("imports only pure modules and performs no database, process, network or filesystem access", () => {
       const source = fs.readFileSync(
-        path.join(__dirname, "helpers", "jurisprudence-evidence-durable-ledger-contract.ts"),
+        path.join(
+          __dirname,
+          "..",
+          "lib",
+          "evidence-ledger",
+          "contracts",
+          "durable-ledger-contract.ts"
+        ),
         "utf8"
       );
       const specifiers = Array.from(source.matchAll(/^import[\s\S]*?from "([^"]+)";/gm)).map(
@@ -3046,8 +3053,7 @@ describe("EVII-04 P2-I2-P3-I1 — Pure Durable Dispatch Ledger Contract", () => 
         [
           "node:crypto",
           "zod",
-          "./jurisprudence-evidence-docker-controller",
-          "./jurisprudence-evidence-operator-authorizer",
+          "./evidence-ledger-primitives",
         ].sort()
       );
       for (const forbidden of [
