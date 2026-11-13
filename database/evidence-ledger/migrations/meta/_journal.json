@@ -15,6 +15,13 @@
       "when": 1794440996000,
       "tag": "0001_evidence_dispatch_ledger_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794444600000,
+      "tag": "0002_evidence_dispatch_ledger_registration_lock",
+      "breakpoints": true
     }
   ]
 }

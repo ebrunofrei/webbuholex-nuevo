@@ -7,12 +7,17 @@ const LEDGER_0001_PATH = path.resolve(
   REPO_ROOT,
   "database/evidence-ledger/migrations/0001_evidence_dispatch_ledger_privileges.sql"
 );
+const LEDGER_0002_PATH = path.resolve(
+  REPO_ROOT,
+  "database/evidence-ledger/migrations/0002_evidence_dispatch_ledger_registration_lock.sql"
+);
 const LEDGER_JOURNAL_PATH = path.resolve(
   REPO_ROOT,
   "database/evidence-ledger/migrations/meta/_journal.json"
 );
 
 const sql0001Raw = fs.readFileSync(LEDGER_0001_PATH, "utf8");
+const sql0002Raw = fs.readFileSync(LEDGER_0002_PATH, "utf8");
 const journalRaw = fs.readFileSync(LEDGER_JOURNAL_PATH, "utf8");
 
 const stripSqlComments = (sqlText: string): string =>
@@ -272,15 +277,19 @@ describe("P3-I2-B2-I1-R1 Isolated Evidence Ledger Privileges, Immutability & Set
     assertB2PrivilegeAndSecurityInvariants(sql0001Raw);
   });
 
-  it("maintains journal 0000/0001 consistency without altering 0000", () => {
+  it("maintains journal 0000/0001/0002 consistency without altering 0000 or 0001", () => {
     const parsed = JSON.parse(journalRaw) as {
       entries: Array<{ idx: number; tag: string; when: number; breakpoints: boolean }>;
     };
-    expect(parsed.entries).toHaveLength(2);
+    expect(parsed.entries).toHaveLength(3);
     expect(parsed.entries[0]?.idx).toBe(0);
     expect(parsed.entries[0]?.tag).toBe("0000_evidence_dispatch_ledger");
     expect(parsed.entries[1]?.idx).toBe(1);
     expect(parsed.entries[1]?.tag).toBe("0001_evidence_dispatch_ledger_privileges");
+    expect(parsed.entries[2]?.idx).toBe(2);
+    expect(parsed.entries[2]?.tag).toBe("0002_evidence_dispatch_ledger_registration_lock");
+    expect(parsed.entries[2]?.breakpoints).toBe(true);
+    expect(parsed.entries[2]?.when).toBeGreaterThan(parsed.entries[1]?.when ?? 0);
   });
 
   it("rejects adversarial in-memory SQL weakenings across R2 superuser bootstrap, B2-S01..S04, and role-isolation boundaries", () => {
@@ -415,6 +424,144 @@ describe("P3-I2-B2-I1-R1 Isolated Evidence Ledger Privileges, Immutability & Set
       expect(mutated, `Mutation "${m.name}" did not alter SQL`).not.toBe(sql0001Raw);
       expect(
         () => assertB2PrivilegeAndSecurityInvariants(mutated),
+        `Mutation "${m.name}" was not rejected`
+      ).toThrow();
+    }
+  });
+});
+
+function assertB3Migration0002Invariants(rawSql: string): void {
+  const sql = stripSqlComments(rawSql);
+
+  // 1. Fail-closed superuser gate & B2 role/schema/table prerequisites
+  expect(sql).toMatch(
+    /SELECT\s+rolsuper\s+INTO\s+v_is_superuser\s+FROM\s+pg_catalog\.pg_roles\s+WHERE\s+rolname\s*=\s*CURRENT_USER;/i
+  );
+  expect(sql).toContain("IF v_is_superuser IS DISTINCT FROM true THEN");
+  expect(sql).not.toMatch(/rolname\s*=\s*CURRENT_USER[^;]*\brolcreaterole\b/i);
+  expect(sql).toContain("AND rolcreaterole = false");
+  expect(sql).toContain("evidence_ledger_owner");
+  expect(sql).toContain("evidence_ledger_runtime");
+  expect(sql).toContain("evidence_ledger_settlement");
+  expect(sql).toContain("rolcanlogin = false");
+  expect(sql).toContain("nspname = 'evidence_dispatch_ledger'");
+  expect(sql).toContain("c.relname = 'evidence_daemon_anchors'");
+
+  // 2. No new role creation or role membership changes
+  expect(sql).not.toMatch(/\bCREATE\s+ROLE\b/i);
+  expect(sql).not.toMatch(/\bALTER\s+ROLE\b/i);
+  expect(sql).not.toMatch(/GRANT\s+evidence_ledger_/i);
+  expect(sql).not.toMatch(/REVOKE\s+evidence_ledger_/i);
+
+  // 3. Exact restricted function signature, SECURITY DEFINER, search_path, NULL/missing checks, FOR UPDATE
+  expect(sql).toMatch(
+    /CREATE FUNCTION "evidence_dispatch_ledger"\."lock_daemon_anchor_for_session_registration"\(\s*p_daemon_server_id varchar\(128\)\s*\)\s*RETURNS void\s+LANGUAGE plpgsql\s+SECURITY DEFINER\s+SET search_path = pg_catalog/s
+  );
+  expect(sql).toContain("IF p_daemon_server_id IS NULL THEN");
+  expect(sql).toMatch(
+    /SELECT a\.daemon_server_id\s+INTO v_anchor_daemon\s+FROM "evidence_dispatch_ledger"\."evidence_daemon_anchors" a\s+WHERE a\.daemon_server_id = p_daemon_server_id\s+FOR UPDATE;/s
+  );
+  expect(sql).toContain("IF v_anchor_daemon IS NULL THEN");
+
+  // 4. Zero row mutations, zero dynamic SQL, zero table UPDATE grants
+  expect(sql).not.toMatch(/\bINSERT\b/i);
+  expect(sql).not.toMatch(/\bUPDATE\b(?!;)/i); // Only "FOR UPDATE" is allowed
+  expect(sql).not.toMatch(/\bFOR\s+UPDATE\b[\s\S]*\bUPDATE\b/i);
+  expect(sql).not.toMatch(/\bDELETE\b/i);
+  expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+  expect(sql).not.toMatch(/\bEXECUTE\s+'/i);
+  expect(sql).not.toMatch(/\bEXECUTE\s+\$/i);
+  expect(sql).not.toMatch(/\bGRANT\s+UPDATE\b/i);
+
+  // 5. Exact PUBLIC revocation, runtime-only EXECUTE grant, and owner transfer
+  const fnSig =
+    '"evidence_dispatch_ledger"."lock_daemon_anchor_for_session_registration"(varchar)';
+  const revokeStmt = `REVOKE ALL ON FUNCTION ${fnSig} FROM PUBLIC;`;
+  const grantStmt = `GRANT EXECUTE ON FUNCTION ${fnSig} TO evidence_ledger_runtime;`;
+  const ownerStmt = `ALTER FUNCTION ${fnSig} OWNER TO evidence_ledger_owner;`;
+
+  const createIdx = sql.indexOf("CREATE FUNCTION ");
+  const revokeIdx = sql.indexOf(revokeStmt);
+  const grantIdx = sql.indexOf(grantStmt);
+  const ownerIdx = sql.indexOf(ownerStmt);
+
+  expect(createIdx).toBeGreaterThan(-1);
+  expect(revokeIdx).toBeGreaterThan(createIdx);
+  expect(grantIdx).toBeGreaterThan(revokeIdx);
+  expect(ownerIdx).toBeGreaterThan(grantIdx);
+
+  expect(sql).not.toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION[^;]*TO\s+evidence_ledger_settlement\b/i);
+  expect(sql).not.toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION[^;]*TO\s+PUBLIC\b/i);
+}
+
+describe("P3-I2-B3-I1 Additive Migration 0002 — Daemon Registration Lock (Static Only)", () => {
+  it("enforces superuser gate, restricted FOR UPDATE lock function, ACLs, and ownership invariants", () => {
+    assertB3Migration0002Invariants(sql0002Raw);
+  });
+
+  it("rejects adversarial in-memory SQL weakenings of 0002", () => {
+    const mutations: Array<{ name: string; transform: (s: string) => string }> = [
+      {
+        name: "1. Bypass superuser gate",
+        transform: (s) =>
+          s.replace(
+            "IF v_is_superuser IS DISTINCT FROM true THEN",
+            "IF false AND v_is_superuser IS DISTINCT FROM true THEN"
+          ),
+      },
+      {
+        name: "2. Remove SECURITY DEFINER",
+        transform: (s) => s.replace("SECURITY DEFINER", "SECURITY INVOKER"),
+      },
+      {
+        name: "3. Remove SET search_path = pg_catalog",
+        transform: (s) => s.replace("SET search_path = pg_catalog", "SET search_path = public"),
+      },
+      {
+        name: "4. Remove FOR UPDATE lock",
+        transform: (s) => s.replace("  FOR UPDATE;", ";"),
+      },
+      {
+        name: "5. Remove NULL daemon check",
+        transform: (s) =>
+          s.replace("IF p_daemon_server_id IS NULL THEN", "IF false AND p_daemon_server_id IS NULL THEN"),
+      },
+      {
+        name: "6. Remove missing-anchor rejection",
+        transform: (s) =>
+          s.replace("IF v_anchor_daemon IS NULL THEN", "IF false AND v_anchor_daemon IS NULL THEN"),
+      },
+      {
+        name: "7. Grant EXECUTE to settlement",
+        transform: (s) =>
+          s.replace(
+            "TO evidence_ledger_runtime;",
+            "TO evidence_ledger_runtime;\nGRANT EXECUTE ON FUNCTION \"evidence_dispatch_ledger\".\"lock_daemon_anchor_for_session_registration\"(varchar) TO evidence_ledger_settlement;"
+          ),
+      },
+      {
+        name: "8. Remove PUBLIC revoke",
+        transform: (s) =>
+          s.replace(
+            'REVOKE ALL ON FUNCTION "evidence_dispatch_ledger"."lock_daemon_anchor_for_session_registration"(varchar) FROM PUBLIC;',
+            ""
+          ),
+      },
+      {
+        name: "9. Remove owner transfer",
+        transform: (s) =>
+          s.replace(
+            'ALTER FUNCTION "evidence_dispatch_ledger"."lock_daemon_anchor_for_session_registration"(varchar) OWNER TO evidence_ledger_owner;',
+            ""
+          ),
+      },
+    ];
+
+    for (const m of mutations) {
+      const mutated = m.transform(sql0002Raw);
+      expect(mutated, `Mutation "${m.name}" did not alter SQL`).not.toBe(sql0002Raw);
+      expect(
+        () => assertB3Migration0002Invariants(mutated),
         `Mutation "${m.name}" was not rejected`
       ).toThrow();
     }

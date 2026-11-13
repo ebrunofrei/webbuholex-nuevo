@@ -75,11 +75,12 @@ describe("P3-I2-B1 Isolated Evidence Ledger Migrations & Drizzle Config (Static 
     expect(configSource).not.toContain("postgres://");
   });
 
-  it("isolates database/evidence-ledger/migrations and begins its own journal at idx 0..1 without touching shared migrations 0000..0058", () => {
+  it("isolates database/evidence-ledger/migrations and maintains its own journal at idx 0..2 without touching shared migrations 0000..0058", () => {
     const dirEntries = fs.readdirSync(LEDGER_MIGRATIONS_DIR).sort();
     expect(dirEntries).toEqual([
       "0000_evidence_dispatch_ledger.sql",
       "0001_evidence_dispatch_ledger_privileges.sql",
+      "0002_evidence_dispatch_ledger_registration_lock.sql",
       "meta",
     ]);
 
@@ -87,7 +88,7 @@ describe("P3-I2-B1 Isolated Evidence Ledger Migrations & Drizzle Config (Static 
     expect(metaEntries).toEqual(["_journal.json"]);
 
     const parsedJournal = journalSchema.parse(JSON.parse(journalRaw));
-    expect(parsedJournal.entries).toHaveLength(2);
+    expect(parsedJournal.entries).toHaveLength(3);
     const firstEntry = parsedJournal.entries[0];
     expect(firstEntry).toBeDefined();
     expect(firstEntry?.idx).toBe(0);
@@ -100,6 +101,13 @@ describe("P3-I2-B1 Isolated Evidence Ledger Migrations & Drizzle Config (Static 
     expect(secondEntry?.tag).toBe("0001_evidence_dispatch_ledger_privileges");
     expect(secondEntry?.breakpoints).toBe(true);
     expect(secondEntry?.when).toBeGreaterThan(firstEntry?.when ?? 0);
+
+    const thirdEntry = parsedJournal.entries[2];
+    expect(thirdEntry).toBeDefined();
+    expect(thirdEntry?.idx).toBe(2);
+    expect(thirdEntry?.tag).toBe("0002_evidence_dispatch_ledger_registration_lock");
+    expect(thirdEntry?.breakpoints).toBe(true);
+    expect(thirdEntry?.when).toBeGreaterThan(secondEntry?.when ?? 0);
 
     for (const entry of parsedJournal.entries) {
       const expectedSqlFile = path.resolve(LEDGER_MIGRATIONS_DIR, `${entry.tag}.sql`);
