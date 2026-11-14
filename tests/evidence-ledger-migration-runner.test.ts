@@ -33,6 +33,7 @@ function getValidStagingEnv(overrides: Record<string, string | undefined> = {}):
     EVIDENCE_LEDGER_TARGET_ENV: 'staging',
     EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5432/evidence_staging_db',
     EVIDENCE_LEDGER_MIGRATION_ALLOWED_HOST: 'db.staging.internal',
+    EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
     EVIDENCE_LEDGER_MIGRATION_DATABASE: 'evidence_staging_db',
     EVIDENCE_LEDGER_MIGRATION_SSL_MODE: 'verify-full',
     EVIDENCE_LEDGER_MIGRATION_SSL_CA: VALID_CA,
@@ -46,6 +47,7 @@ function getValidProductionEnv(overrides: Record<string, string | undefined> = {
     EVIDENCE_LEDGER_PRODUCTION_CONFIRM: 'APPLY_EVIDENCE_LEDGER_PRODUCTION_MIGRATIONS',
     EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_prod_pass@db.prod.internal:5432/evidence_prod_db',
     EVIDENCE_LEDGER_MIGRATION_ALLOWED_HOST: 'db.prod.internal',
+    EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
     EVIDENCE_LEDGER_MIGRATION_DATABASE: 'evidence_prod_db',
     EVIDENCE_LEDGER_MIGRATION_SSL_MODE: 'verify-full',
     EVIDENCE_LEDGER_MIGRATION_SSL_CA: VALID_CA,
@@ -337,6 +339,186 @@ describe('Evidence Ledger Single-Connection Transactional Migration Executor (B3
       expect(() => validateEnvironment(getValidStagingEnv({
         EVIDENCE_LEDGER_MIGRATION_DATABASE: 'wrong_db_name',
       }))).toThrow('evidence_ledger_migration_environment_invalid: database_mismatch');
+    });
+
+    it('5b. enforces fail-closed destination port validation and prohibits port mismatches', () => {
+      // Missing allowed port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: undefined,
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Empty allowed port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Whitespace in allowed port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: ' 5432 ',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Non-numeric allowed port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: 'abc',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Port 0
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '0',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Negative port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '-5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Signed positive port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '+5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Leading zero
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '05432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Port out of range (> 65535)
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '65536',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port');
+
+      // Missing port in migration URL
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Empty port in migration URL
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Noncanonical leading zeros in URL port (05432, 05433, 0005433)
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:05432/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:05433/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:0005433/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // URL port with signs or non-numeric characters
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:+5432/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: invalid_migration_url');
+
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:-5432/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: invalid_migration_url');
+
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5432abc/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: invalid_migration_url');
+
+      // Out-of-range URL port
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:65536/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: invalid_migration_url');
+
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:0/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Wrong port in URL (5432 when 5433 allowed)
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5432/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Wrong port in URL (5433 when 5432 allowed)
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5433/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Arbitrary port mismatch (6543 vs 5433)
+      expect(() => validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:6543/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }))).toThrow('evidence_ledger_migration_environment_invalid: port_mismatch');
+
+      // Explicit matching port 5433 accepted and returned
+      const result5433 = validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5433/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }));
+      expect(result5433.allowedPort).toBe(5433);
+
+      // Explicit canonical port 5432 accepted and returned
+      const result5432 = validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:secret_pass@db.staging.internal:5432/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+      }));
+      expect(result5432.allowedPort).toBe(5432);
+
+      // Correct URL with synthetic percent-encoded credentials accepted
+      const encodedResult = validateEnvironment(getValidStagingEnv({
+        EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration%40admin:secret%25pass@db.staging.internal:5433/evidence_staging_db',
+        EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+      }));
+      expect(encodedResult.allowedPort).toBe(5433);
+
+      // Malformed authority rejected without disclosing secrets
+      let malformedErr: EvidenceLedgerMigrationError | null = null;
+      try {
+        validateEnvironment(getValidStagingEnv({
+          EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://admin:SUPER_SECRET_PWD_123@/evidence_staging_db',
+          EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5432',
+        }));
+      } catch (err) {
+        if (err instanceof EvidenceLedgerMigrationError) malformedErr = err;
+      }
+      expect(malformedErr).not.toBeNull();
+      expect(malformedErr?.category).toBe('CONFIGURATION_ERROR');
+      expect(malformedErr?.message).not.toContain('SUPER_SECRET_PWD_123');
+
+      // Verify CONFIGURATION_ERROR category and secret redaction
+      let portErr: EvidenceLedgerMigrationError | null = null;
+      try {
+        validateEnvironment(getValidStagingEnv({
+          EVIDENCE_LEDGER_MIGRATION_DATABASE_URL: 'postgres://migration_admin:SUPER_SECRET_PASS_999@db.staging.internal:5432/evidence_staging_db',
+          EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: '5433',
+        }));
+      } catch (err) {
+        if (err instanceof EvidenceLedgerMigrationError) portErr = err;
+      }
+      expect(portErr).not.toBeNull();
+      expect(portErr?.category).toBe('CONFIGURATION_ERROR');
+      expect(portErr?.message).not.toContain('SUPER_SECRET_PASS_999');
+
+      let allowedPortErr: EvidenceLedgerMigrationError | null = null;
+      try {
+        validateEnvironment(getValidStagingEnv({
+          EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT: 'invalid_port',
+        }));
+      } catch (err) {
+        if (err instanceof EvidenceLedgerMigrationError) allowedPortErr = err;
+      }
+      expect(allowedPortErr).not.toBeNull();
+      expect(allowedPortErr?.category).toBe('CONFIGURATION_ERROR');
     });
 
     it('6. enforces verified TLS, required CA and valid servername', () => {

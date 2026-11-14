@@ -2,6 +2,7 @@ export interface ValidatedEnvironment {
   targetEnv: 'staging' | 'production';
   migrationUrl: string;
   allowedHost: string;
+  allowedPort: number;
   dbName: string;
   sslConfig: {
     rejectUnauthorized: true;

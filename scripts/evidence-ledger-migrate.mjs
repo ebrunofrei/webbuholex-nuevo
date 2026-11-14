@@ -161,6 +161,58 @@ export function validateEnvironment(env) {
     });
   }
 
+  const rawAllowedPort = env.EVIDENCE_LEDGER_MIGRATION_ALLOWED_PORT;
+  if (
+    typeof rawAllowedPort !== 'string' ||
+    !/^[1-9]\d*$/.test(rawAllowedPort)
+  ) {
+    throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port', {
+      category: 'CONFIGURATION_ERROR',
+    });
+  }
+
+  const parsedAllowedPort = parseInt(rawAllowedPort, 10);
+  if (parsedAllowedPort < 1 || parsedAllowedPort > 65535) {
+    throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: missing_or_invalid_allowed_port', {
+      category: 'CONFIGURATION_ERROR',
+    });
+  }
+
+  // Extract raw authority from trimmedUrl to prevent WHATWG normalization concealing noncanonical port
+  const schemeEnd = trimmedUrl.indexOf('://');
+  if (schemeEnd === -1) {
+    throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: invalid_migration_url', {
+      category: 'CONFIGURATION_ERROR',
+    });
+  }
+  const afterScheme = schemeEnd + 3;
+  const pathStart = trimmedUrl.indexOf('/', afterScheme);
+  const rawAuthority = pathStart === -1 ? trimmedUrl.slice(afterScheme) : trimmedUrl.slice(afterScheme, pathStart);
+
+  const atIndex = rawAuthority.lastIndexOf('@');
+  if (atIndex === -1) {
+    throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: invalid_migration_url', {
+      category: 'CONFIGURATION_ERROR',
+    });
+  }
+
+  const rawHostPort = rawAuthority.slice(atIndex + 1);
+  const bracketIndex = rawHostPort.lastIndexOf(']');
+  const colonIndex = rawHostPort.lastIndexOf(':');
+  const hasExplicitPort = colonIndex !== -1 && colonIndex > bracketIndex;
+  const rawUrlPort = hasExplicitPort ? rawHostPort.slice(colonIndex + 1) : null;
+
+  if (
+    !rawUrlPort ||
+    !/^[1-9]\d*$/.test(rawUrlPort) ||
+    rawUrlPort !== rawAllowedPort ||
+    parsedUrl.port !== rawAllowedPort
+  ) {
+    throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: port_mismatch', {
+      category: 'CONFIGURATION_ERROR',
+    });
+  }
+
   const expectedDb = env.EVIDENCE_LEDGER_MIGRATION_DATABASE;
   if (!expectedDb || typeof expectedDb !== 'string' || expectedDb.trim() === '' || urlDbName !== expectedDb.trim()) {
     throw new EvidenceLedgerMigrationError('evidence_ledger_migration_environment_invalid: database_mismatch', {
@@ -251,6 +303,7 @@ export function validateEnvironment(env) {
     targetEnv,
     migrationUrl: trimmedUrl,
     allowedHost: parsedUrl.hostname,
+    allowedPort: parsedAllowedPort,
     dbName: urlDbName,
     sslConfig,
   };
