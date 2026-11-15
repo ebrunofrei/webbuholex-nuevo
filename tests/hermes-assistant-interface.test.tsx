@@ -3963,4 +3963,1973 @@ describe("EVII-04-FRONTEND-01A-R1: Post-Audit Remediation Suite (Requirements 01
       expect(postCountRef.count).toBe(0);
     });
   });
+
+  // =========================================================================
+  // EVII-04-FRONTEND-01C — Archivado, Scroll y Paginación de Conversaciones
+  // =========================================================================
+  describe("EVII-04-FRONTEND-01C — Archivado, Scroll y Paginación de Conversaciones", () => {
+    const convId1 = "11111111-1111-4111-8111-111111111111";
+    const convId2 = "22222222-2222-4222-8222-222222222222";
+    const projId1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const projId2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    function setupC1CTestFetch(options?: {
+      readonly initialConversations?: readonly {
+        id: string;
+        scopeKind: "general" | "project";
+        projectId: string | null;
+        lastTurnSequence: number;
+        lifecycleStatus: string;
+        createdAt: string;
+        updatedAt: string;
+      }[];
+      readonly convNextCursor?: string | null;
+      readonly convHasMore?: boolean;
+      readonly initialMessages?: readonly {
+        id: string;
+        turnSequence: number;
+        messageRole: "user" | "assistant";
+        content: string;
+        createdAt: string;
+      }[];
+      readonly messagesHasMore?: boolean;
+      readonly messagesNextCursor?: number | null;
+      readonly onArchivePatch?: (id: string, body: unknown) => Response | Promise<Response>;
+      readonly onConversationGet?: (urlStr: string, init?: RequestInit) => Response | Promise<Response> | null;
+      readonly onEarlierMessagesGet?: (urlStr: string) => Response | Promise<Response> | null;
+      readonly onPostMessage?: (urlStr: string, init?: RequestInit) => Response | Promise<Response> | null;
+    }) {
+      const recordedUrls: string[] = [];
+      const patchCalls: { id: string; body: unknown }[] = [];
+
+      const conversationsList = options?.initialConversations ?? [
+        {
+          id: convId1,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 2,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T10:00:00Z",
+          updatedAt: "2026-11-15T10:05:00Z",
+        },
+        {
+          id: convId2,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 0,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T09:00:00Z",
+          updatedAt: "2026-11-15T09:05:00Z",
+        },
+      ];
+
+      const defaultMessages = options?.initialMessages ?? [
+        {
+          id: "msg-101-1",
+          turnSequence: 1,
+          messageRole: "user" as const,
+          content: "¿Consulta inicial de prueba?",
+          createdAt: "2026-11-15T10:01:00Z",
+        },
+        {
+          id: "msg-101-2",
+          turnSequence: 2,
+          messageRole: "assistant" as const,
+          content: "Respuesta inicial de MisharuDeep",
+          createdAt: "2026-11-15T10:02:00Z",
+        },
+      ];
+
+      const mockFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(url);
+        recordedUrls.push(urlStr);
+
+        // Projects
+        if (urlStr.startsWith("/api/workspace/projects")) {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: projId1,
+                  name: "Proyecto Alpha",
+                  description: "Casación",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T08:00:00Z",
+                  updatedAt: "2026-11-15T08:00:00Z",
+                },
+                {
+                  id: projId2,
+                  name: "Proyecto Beta",
+                  description: "Amparo",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T08:00:00Z",
+                  updatedAt: "2026-11-15T08:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          });
+        }
+
+        // Custom conversation handler interceptor
+        if (options?.onConversationGet) {
+          const customRes = await options.onConversationGet(urlStr, init);
+          if (customRes) return customRes;
+        }
+
+        // PATCH Archive conversation
+        if (urlStr.startsWith("/api/workspace/conversations/") && init?.method === "PATCH") {
+          const rawPath = urlStr.split("?")[0] ?? "";
+          const parts = rawPath.split("/");
+          const lastPart = parts[parts.length - 1] ?? "";
+          const targetId = decodeURIComponent(lastPart);
+          const body: unknown = init?.body ? JSON.parse(String(init.body)) : null;
+          patchCalls.push({ id: targetId, body });
+
+          if (options?.onArchivePatch) {
+            return await options.onArchivePatch(targetId, body);
+          }
+
+          return createJsonResponse({
+            ok: true,
+            data: {
+              conversation: {
+                id: targetId,
+                scopeKind: "general",
+                projectId: null,
+                lastTurnSequence: 2,
+                lifecycleStatus: "archived",
+                createdAt: "2026-11-15T10:00:00Z",
+                updatedAt: "2026-11-15T12:00:00Z",
+              },
+            },
+          });
+        }
+
+        // POST Create Conversation
+        if (urlStr === "/api/workspace/conversations" && init?.method === "POST") {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              conversation: {
+                id: "55555555-5555-4555-8555-555555555555",
+                scopeKind: "general",
+                projectId: null,
+                lastTurnSequence: 0,
+                lifecycleStatus: "active",
+                createdAt: "2026-11-15T11:00:00Z",
+                updatedAt: "2026-11-15T11:00:00Z",
+              },
+            },
+          });
+        }
+
+        // GET Conversations
+        if (urlStr.startsWith("/api/workspace/conversations?")) {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              items: conversationsList,
+              nextCursor: options?.convNextCursor ?? null,
+              hasMore: options?.convHasMore ?? false,
+            },
+          });
+        }
+
+        // Custom earlier messages handler (only triggers on direction=desc)
+        if (
+          options?.onEarlierMessagesGet &&
+          urlStr.includes("/messages") &&
+          urlStr.includes("direction=desc")
+        ) {
+          const customMsgRes = await options.onEarlierMessagesGet(urlStr);
+          if (customMsgRes) return customMsgRes;
+        }
+
+        // Messages for convId1
+        if (urlStr.includes(`/api/workspace/conversations/${convId1}/messages`)) {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              items: defaultMessages,
+              nextCursor: options?.messagesNextCursor ?? null,
+              hasMore: options?.messagesHasMore ?? false,
+            },
+          });
+        }
+
+        // Generic Messages fallback
+        if (urlStr.includes("/messages")) {
+          return createJsonResponse({
+            ok: true,
+            data: { items: [], nextCursor: null, hasMore: false },
+          });
+        }
+
+        // Send message POST
+        if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+          if (options?.onPostMessage) {
+            const customPostRes = await options.onPostMessage(urlStr, init);
+            if (customPostRes) return customPostRes;
+          }
+          return createJsonResponse({
+            ok: true,
+            data: {
+              conversationId: convId1,
+              userMessageId: "u-msg-new",
+              assistantMessageId: "a-msg-new",
+              userTurnSequence: 3,
+              assistantTurnSequence: 4,
+              response: { assistantText: "Respuesta nueva de MisharuDeep", citations: [] },
+              isReplay: false,
+              completedAt: "2026-11-15T11:05:00Z",
+            },
+          });
+        }
+
+        return createJsonResponse({ ok: true, data: {} });
+      });
+
+      return { mockFetch, recordedUrls, patchCalls };
+    }
+
+    // -----------------------------------------------------------------------
+    // A. Archivado Seguro de Conversaciones (A1–A8)
+    // -----------------------------------------------------------------------
+
+    it("A1: Successful archive removes conversation and selects remaining", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch, patchCalls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+        expect(screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Prompt archive from item button
+      const archiveBtn = screen.getByRole("button", {
+        name: `Archivar conversación ${convId1.substring(0, 8)}`,
+      });
+      fireEvent.click(archiveBtn);
+
+      // Dialog opens
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Archivar conversación" })).toBeInTheDocument();
+
+      // Confirm archive
+      const confirmBtn = screen.getByRole("button", { name: "Archivar conversación" });
+      fireEvent.click(confirmBtn);
+
+      // Verify conversation removed and patch sent
+      await waitFor(() => {
+        expect(patchCalls.some((p) => p.id === convId1)).toBe(true);
+        expect(
+          screen.queryByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+        ).not.toBeInTheDocument();
+      });
+
+      // convId2 is now selected
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+      ).toBeInTheDocument();
+    });
+
+    it("A2: Cancellation leaves conversation and selection unchanged", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch, patchCalls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Open archive dialog
+      const archiveBtn = screen.getByRole("button", {
+        name: `Archivar conversación ${convId1.substring(0, 8)}`,
+      });
+      fireEvent.click(archiveBtn);
+
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+      // Click Cancelar
+      const cancelBtn = screen.getByRole("button", { name: "Cancelar" });
+      fireEvent.click(cancelBtn);
+
+      // Dialog closed and convId1 still intact
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).toBeInTheDocument();
+      expect(patchCalls.length).toBe(0);
+    });
+
+    it("A3: HTTP error displays message without removing conversation", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch({
+        onArchivePatch: () =>
+          createJsonResponse(
+            { ok: false, error: { code: "archive_failed", message: "Fallo interno al archivar" } },
+            500
+          ),
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Archivar conversación" }));
+
+      await waitFor(() => {
+        expect(screen.getAllByText("Fallo interno al archivar").length).toBeGreaterThan(0);
+      });
+
+      // Conversation must NOT be removed on error
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).toBeInTheDocument();
+    });
+
+    it("A4: Network error retains state and displays banner", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch({
+        onArchivePatch: () => Promise.reject(new Error("Network failure")),
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Archivar conversación" }));
+
+      await waitFor(() => {
+        expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+      });
+
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).toBeInTheDocument();
+    });
+
+    it("A5: Pending draft is preserved when cancelling archive", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Type a draft
+      const textarea = screen.getByLabelText(/Consulta jurídica para MisharuDeep/i);
+      fireEvent.change(textarea, { target: { value: "Borrador de prueba de archivo" } });
+      expect(textarea).toHaveValue("Borrador de prueba de archivo");
+
+      // Open archive dialog and cancel
+      fireEvent.click(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      );
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+      // Draft must be preserved
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(textarea).toHaveValue("Borrador de prueba de archivo");
+    });
+
+    it("A6: Archive button is disabled during in-flight dispatch", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveDispatch: (res: Response) => void = () => {};
+      const dispatchPromise = new Promise<Response>((resolve) => {
+        resolveDispatch = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch();
+      const customFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(url);
+        if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+          return dispatchPromise;
+        }
+        return mockFetch(url, init);
+      });
+      global.fetch = customFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByLabelText(/Consulta jurídica para MisharuDeep/i);
+      fireEvent.change(textarea, { target: { value: "Consulta en vuelo" } });
+
+      const sendBtn = screen.getByRole("button", { name: /Enviar consulta/i });
+      fireEvent.click(sendBtn);
+
+      // During in-flight dispatch, archive button must be disabled
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Archivar conversación actual" })).toBeDisabled();
+      });
+
+      // Cleanup pending promise
+      resolveDispatch(
+        createJsonResponse({
+          ok: true,
+          data: {
+            conversationId: convId1,
+            userMessageId: "u-1",
+            assistantMessageId: "a-1",
+            userTurnSequence: 3,
+            assistantTurnSequence: 4,
+            response: { assistantText: "Done", citations: [] },
+            isReplay: false,
+            completedAt: "2026-11-15T12:00:00Z",
+          },
+        })
+      );
+    });
+
+    it("A7: Double click does not duplicate PATCH requests", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let patchCount = 0;
+      let resolvePatch: (res: Response) => void = () => {};
+      const pendingPatch = new Promise<Response>((resolve) => {
+        resolvePatch = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch({
+        onArchivePatch: () => {
+          patchCount++;
+          return pendingPatch;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      );
+      const confirmBtn = screen.getByRole("button", { name: "Archivar conversación" });
+
+      // Click twice rapidly
+      fireEvent.click(confirmBtn);
+      fireEvent.click(confirmBtn);
+
+      expect(patchCount).toBe(1);
+
+      // Complete archive
+      resolvePatch(
+        createJsonResponse({
+          ok: true,
+          data: {
+            conversation: {
+              id: convId1,
+              scopeKind: "general",
+              projectId: null,
+              lastTurnSequence: 2,
+              lifecycleStatus: "archived",
+              createdAt: "2026-11-15T10:00:00Z",
+              updatedAt: "2026-11-15T12:00:00Z",
+            },
+          },
+        })
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+    });
+
+    it("A8: Non-target conversations remain completely unaffected", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch, patchCalls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+        expect(screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Archive non-selected convId2
+      fireEvent.click(
+        screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Archivar conversación" }));
+
+      await waitFor(() => {
+        expect(patchCalls.some((p) => p.id === convId2)).toBe(true);
+        expect(
+          screen.queryByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+        ).not.toBeInTheDocument();
+      });
+
+      // convId1 is still selected and active
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).toBeInTheDocument();
+      expect(screen.getByText("Respuesta inicial de MisharuDeep")).toBeInTheDocument();
+    });
+
+    // -----------------------------------------------------------------------
+    // B. Conservación del Scroll Histórico (S1–S5)
+    // -----------------------------------------------------------------------
+
+    it("S1: Prepend earlier messages renders older messages at top", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-3",
+            turnSequence: 3,
+            messageRole: "user",
+            content: "Tercer mensaje",
+            createdAt: "2026-11-15T10:03:00Z",
+          },
+          {
+            id: "msg-4",
+            turnSequence: 4,
+            messageRole: "assistant",
+            content: "Cuarto mensaje",
+            createdAt: "2026-11-15T10:04:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 3,
+        onEarlierMessagesGet: () =>
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-2",
+                  turnSequence: 2,
+                  messageRole: "assistant",
+                  content: "Segundo mensaje",
+                  createdAt: "2026-11-15T10:02:00Z",
+                },
+                {
+                  id: "msg-1",
+                  turnSequence: 1,
+                  messageRole: "user",
+                  content: "Primer mensaje",
+                  createdAt: "2026-11-15T10:01:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          }),
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Tercer mensaje")).toBeInTheDocument();
+      });
+
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText("Primer mensaje")).toBeInTheDocument();
+        expect(screen.getByText("Segundo mensaje")).toBeInTheDocument();
+      });
+
+      // All 4 messages present in chronological order
+      const messageArticles = screen.getAllByRole("article");
+      expect(messageArticles.length).toBe(4);
+      expect(messageArticles[0]).toHaveTextContent("Primer mensaje");
+      expect(messageArticles[3]).toHaveTextContent("Cuarto mensaje");
+    });
+
+    it("S2: Scroll top compensation maintains visible reading position", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let isPrepended = false;
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-2",
+            turnSequence: 2,
+            messageRole: "user",
+            content: "Mensaje base",
+            createdAt: "2026-11-15T10:02:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 2,
+        onEarlierMessagesGet: () => {
+          isPrepended = true;
+          return createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-1",
+                  turnSequence: 1,
+                  messageRole: "user",
+                  content: "Mensaje anterior prepend",
+                  createdAt: "2026-11-15T10:01:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          });
+        },
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje base")).toBeInTheDocument();
+      });
+
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      expect(scrollDiv).not.toBeNull();
+
+      if (scrollDiv) {
+        let currentScrollTop = 120;
+        Object.defineProperty(scrollDiv, "scrollHeight", {
+          get: () => (isPrepended ? 900 : 500),
+          configurable: true,
+        });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => currentScrollTop,
+          set: (v: number) => {
+            currentScrollTop = v;
+          },
+          configurable: true,
+        });
+
+        // Trigger load earlier
+        const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+        fireEvent.click(loadEarlierBtn);
+
+        await waitFor(() => {
+          expect(screen.getByText("Mensaje anterior prepend")).toBeInTheDocument();
+        });
+
+        // Compensated scrollTop = 120 + (900 - 500) = 520
+        expect(currentScrollTop).toBe(520);
+      }
+    });
+
+    it("S3: No new messages does not alter scroll", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-1",
+            turnSequence: 1,
+            messageRole: "user",
+            content: "Mensaje único",
+            createdAt: "2026-11-15T10:01:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () =>
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [],
+              nextCursor: null,
+              hasMore: false,
+            },
+          }),
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje único")).toBeInTheDocument();
+      });
+
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      let currentScrollTop = 100;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", { get: () => 500, configurable: true });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => currentScrollTop,
+          set: (v: number) => {
+            currentScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: /Cargar mensajes anteriores/i })).not.toBeInTheDocument();
+      });
+
+      expect(currentScrollTop).toBe(100);
+    });
+
+    it("S4: Late asynchronous message response from switched conversation is discarded", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveEarlier: (res: Response) => void = () => {};
+      const delayedEarlierPromise = new Promise<Response>((resolve) => {
+        resolveEarlier = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch({
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => delayedEarlierPromise,
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Click load earlier for convId1
+      fireEvent.click(screen.getByRole("button", { name: /Cargar mensajes anteriores/i }));
+
+      // Immediately switch to convId2
+      fireEvent.click(
+        screen.getByRole("button", { name: new RegExp(`General ${convId2.substring(0, 8)}`, "i") })
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/Conversación iniciada/i)).toBeInTheDocument();
+      });
+
+      // Now late earlier response for convId1 resolves
+      resolveEarlier(
+        createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: "msg-stale-c101",
+                turnSequence: 99,
+                messageRole: "user",
+                content: "Contenido desfasado de c-101",
+                createdAt: "2026-11-15T10:00:00Z",
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      );
+
+      // Late messages must NOT be injected into convId2
+      expect(screen.queryByText("Contenido desfasado de c-101")).not.toBeInTheDocument();
+    });
+
+    it("S5: Autoscroll smooth to bottom triggers on fresh message dispatch", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const scrollSpy = vi.fn();
+      window.HTMLElement.prototype.scrollIntoView = scrollSpy;
+
+      const textarea = screen.getByLabelText(/Consulta jurídica para MisharuDeep/i);
+      fireEvent.change(textarea, { target: { value: "Nueva pregunta para scroll" } });
+
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Respuesta nueva de MisharuDeep")).toBeInTheDocument();
+      });
+
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth" });
+    });
+
+    // -----------------------------------------------------------------------
+    // C. Paginación de Conversaciones en la Barra Lateral (P1–P10)
+    // -----------------------------------------------------------------------
+
+    it("P1: Initial load fetches first page with limit", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const { mockFetch, recordedUrls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const convFetchUrl = recordedUrls.find((u) => u.startsWith("/api/workspace/conversations?"));
+      expect(convFetchUrl).toBeDefined();
+      expect(convFetchUrl).toContain("limit=20");
+    });
+
+    it("P2: 'Cargar más conversaciones' loads second page and appends", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const page1Items = [
+        {
+          id: convId1,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T10:00:00Z",
+          updatedAt: "2026-11-15T10:00:00Z",
+        },
+      ];
+      const page2Items = [
+        {
+          id: convId2,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T09:00:00Z",
+          updatedAt: "2026-11-15T09:00:00Z",
+        },
+      ];
+
+      const { mockFetch } = setupC1CTestFetch({
+        initialConversations: page1Items,
+        convHasMore: true,
+        convNextCursor: "cursor-token-p2",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cursor-token-p2")) {
+            return createJsonResponse({
+              ok: true,
+              data: {
+                items: page2Items,
+                nextCursor: 1,
+                hasMore: true,
+              },
+            });
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const loadMoreBtn = screen.getByRole("button", { name: /Cargar más conversaciones/i });
+      fireEvent.click(loadMoreBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Both pages are rendered
+      expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"))).toBeInTheDocument();
+    });
+
+    it("P3: Deduplication prevents duplicate IDs across pages", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const page1 = [
+        {
+          id: convId1,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T10:00:00Z",
+          updatedAt: "2026-11-15T10:00:00Z",
+        },
+      ];
+      const page2 = [
+        {
+          id: convId1, // duplicate ID
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T10:00:00Z",
+          updatedAt: "2026-11-15T10:00:00Z",
+        },
+        {
+          id: convId2,
+          scopeKind: "general" as const,
+          projectId: null,
+          lastTurnSequence: 1,
+          lifecycleStatus: "active",
+          createdAt: "2026-11-15T09:00:00Z",
+          updatedAt: "2026-11-15T09:00:00Z",
+        },
+      ];
+
+      const { mockFetch } = setupC1CTestFetch({
+        initialConversations: page1,
+        convHasMore: true,
+        convNextCursor: "cur-dup",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cur-dup")) {
+            return createJsonResponse({
+              ok: true,
+              data: { items: page2, nextCursor: null, hasMore: false },
+            });
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Cargar más conversaciones/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Deduplication: exactly one button for convId1
+      expect(screen.getAllByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i")).length).toBe(1);
+    });
+
+    it("P4: Reaching end of pages hides load more button", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const { mockFetch } = setupC1CTestFetch({
+        convHasMore: false,
+        convNextCursor: null,
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      expect(screen.queryByRole("button", { name: /Cargar más conversaciones/i })).not.toBeInTheDocument();
+    });
+
+    it("P5: Recoverable error displays error message without crashing list", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const { mockFetch } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-err",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cur-err")) {
+            return createJsonResponse(
+              { ok: false, error: { code: "server_err", message: "Error al paginar conversaciones" } },
+              500
+            );
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Cargar más conversaciones/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Error al paginar conversaciones")).toBeInTheDocument();
+      });
+
+      // Existing list remains intact
+      expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      // Button is still available for retry
+      expect(screen.getByRole("button", { name: /Cargar más conversaciones/i })).toBeInTheDocument();
+    });
+
+    it("P6: Double click does not duplicate pagination requests", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      let pageFetchCount = 0;
+      let resolvePage: (res: Response) => void = () => {};
+      const delayedPage = new Promise<Response>((resolve) => {
+        resolvePage = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-double",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cur-double")) {
+            pageFetchCount++;
+            return delayedPage;
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const loadMoreBtn = screen.getByRole("button", { name: /Cargar más conversaciones/i });
+      fireEvent.click(loadMoreBtn);
+      fireEvent.click(loadMoreBtn);
+
+      expect(pageFetchCount).toBe(1);
+
+      // Cleanup
+      resolvePage(
+        createJsonResponse({
+          ok: true,
+          data: { items: [], nextCursor: null, hasMore: false },
+        })
+      );
+    });
+
+    it("P7: Changing scope (general <-> project) invalidates cursor", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const { mockFetch, recordedUrls } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-gen-active",
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Switch to project scope
+      fireEvent.click(screen.getByRole("tab", { name: /Proyecto/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: /Proyecto/i })).toHaveAttribute("aria-selected", "true");
+      });
+
+      // The request for project conversations must NOT carry the general cursor
+      const projectReqs = recordedUrls.filter((u) => u.includes(`projectId=${projId1}`));
+      expect(projectReqs.length).toBeGreaterThan(0);
+      for (const req of projectReqs) {
+        expect(req).not.toContain("cur-gen-active");
+      }
+    });
+
+    it("P8: Changing project invalidates cursor", async () => {
+      mockSearchParams = new URLSearchParams(`projectId=${projId1}`);
+      const { mockFetch, recordedUrls } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-proj1",
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("option", { name: "Proyecto Alpha" })).toBeInTheDocument();
+      });
+
+      // Select Project Beta
+      const select = screen.getByLabelText(/Seleccionar proyecto/i);
+      fireEvent.change(select, { target: { value: projId2 } });
+
+      await waitFor(() => {
+        expect(select).toHaveValue(projId2);
+      });
+
+      // Requests for projId2 must NOT carry the previous cursor
+      const betaReqs = recordedUrls.filter((u) => u.includes(`projectId=${projId2}`));
+      expect(betaReqs.length).toBeGreaterThan(0);
+      for (const req of betaReqs) {
+        expect(req).not.toContain("cur-proj1");
+      }
+    });
+
+    it("P9: Existing selection is preserved across pagination", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const convId3 = "33333333-3333-4333-8333-333333333333";
+      const { mockFetch } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-preserve",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cur-preserve")) {
+            return createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: convId3,
+                    scopeKind: "general",
+                    projectId: null,
+                    lastTurnSequence: 0,
+                    lifecycleStatus: "active",
+                    createdAt: "2026-11-15T08:00:00Z",
+                    updatedAt: "2026-11-15T08:00:00Z",
+                  },
+                ],
+                nextCursor: 1,
+                hasMore: true,
+              },
+            });
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Cargar más conversaciones/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId3.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // convId1 is still the selected conversation in the header
+      expect(screen.getByRole("button", { name: "Archivar conversación actual" })).toBeInTheDocument();
+      expect(screen.getByText("Respuesta inicial de MisharuDeep")).toBeInTheDocument();
+    });
+
+    it("P10: Optimistic locally created conversation is not wiped out by pagination", async () => {
+      mockSearchParams = new URLSearchParams("scopeKind=general");
+      const convIdPaged = "44444444-4444-4444-8444-444444444444";
+      const { mockFetch } = setupC1CTestFetch({
+        convHasMore: true,
+        convNextCursor: "cur-optimistic",
+        onConversationGet: (urlStr) => {
+          if (urlStr.includes("cursor=cur-optimistic")) {
+            return createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: convIdPaged,
+                    scopeKind: "general",
+                    projectId: null,
+                    lastTurnSequence: 0,
+                    lifecycleStatus: "active",
+                    createdAt: "2026-11-15T07:00:00Z",
+                    updatedAt: "2026-11-15T07:00:00Z",
+                  },
+                ],
+                nextCursor: 1,
+                hasMore: true,
+              },
+            });
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Click + Nueva to create local conversation (id: 55555555-5555-4555-8555-555555555555)
+      const newConvBtn = screen.getByRole("button", { name: "+ Nueva" });
+      fireEvent.click(newConvBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText(/55555555/)).toBeInTheDocument();
+      });
+
+      // Load more conversations
+      const loadMoreBtn = screen.getByRole("button", { name: /Cargar más conversaciones/i });
+      fireEvent.click(loadMoreBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText(/44444444/)).toBeInTheDocument();
+      });
+
+      // Both optimistic and paged conversations exist in list
+      expect(screen.getByText(/55555555/)).toBeInTheDocument();
+      expect(screen.getByText(/44444444/)).toBeInTheDocument();
+    });
+
+    describe("EVII-04-FRONTEND-01C-R1 — Remediación Puntual de Archivado y Scroll", () => {
+    it("R1-A1: Una conversación con resultado incierto HTTP 504 no puede archivarse", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch({
+        onPostMessage: () =>
+          createJsonResponse(
+            {
+              ok: false,
+              error: {
+                code: "provider_outcome_unknown",
+                message: "El proveedor excedió el tiempo límite (504).",
+              },
+            },
+            504
+          ),
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Send query in convId1 resulting in 504
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Consulta que genera 504" } });
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      // Wait for 504 error banner
+      await waitFor(() => {
+        expect(screen.getByText("Resultado Incierto (Timeout de Proveedor)")).toBeInTheDocument();
+      });
+
+      // Verify header archive button is disabled with explanatory title
+      const headerArchiveBtn = screen.getByRole("button", { name: "Archivar conversación actual" });
+      expect(headerArchiveBtn).toBeDisabled();
+      expect(headerArchiveBtn).toHaveAttribute(
+        "title",
+        "No es posible archivar una conversación con consulta pendiente de resolución (504)"
+      );
+
+      // Verify sidebar archive button for convId1 is disabled with explanatory title
+      const sidebarArchiveBtn = screen.getByRole("button", {
+        name: `Archivar conversación ${convId1.substring(0, 8)}`,
+      });
+      expect(sidebarArchiveBtn).toBeDisabled();
+      expect(sidebarArchiveBtn).toHaveAttribute(
+        "title",
+        "No es posible archivar una conversación con consulta pendiente de resolución (504)"
+      );
+
+      // Verify no archive dialog opens
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+
+    it("R1-A2: Se conserva idempotencyKey y estado de reintento tras el intento de archivado bloqueado", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const recordedKeys: string[] = [];
+      let postCount = 0;
+
+      const { mockFetch } = setupC1CTestFetch({
+        onPostMessage: (_url, init) => {
+          postCount++;
+          const body = JSON.parse(String(init?.body)) as { idempotencyKey?: string };
+          if (body.idempotencyKey) {
+            recordedKeys.push(body.idempotencyKey);
+          }
+          if (postCount === 1) {
+            return createJsonResponse(
+              {
+                ok: false,
+                error: {
+                  code: "provider_outcome_unknown",
+                  message: "Timeout en primer intento",
+                },
+              },
+              504
+            );
+          }
+          return createJsonResponse({
+            ok: true,
+            data: {
+              conversationId: convId1,
+              userMessageId: "u-msg-retry",
+              assistantMessageId: "a-msg-retry",
+              userTurnSequence: 3,
+              assistantTurnSequence: 4,
+              response: { assistantText: "Respuesta tras reintento exitoso", citations: [] },
+              isReplay: false,
+              completedAt: "2026-11-15T12:00:00Z",
+            },
+          });
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Consulta para verificar reintento exacto" } });
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Resultado Incierto (Timeout de Proveedor)")).toBeInTheDocument();
+      });
+
+      expect(recordedKeys.length).toBe(1);
+      const initialKey = recordedKeys[0];
+
+      // Blocked archive button verification
+      const headerArchiveBtn = screen.getByRole("button", { name: "Archivar conversación actual" });
+      expect(headerArchiveBtn).toBeDisabled();
+      fireEvent.click(headerArchiveBtn);
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+      // Draft must be intact in textarea
+      expect(textarea).toHaveValue("Consulta para verificar reintento exacto");
+
+      // Dispatch retry with identical text
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Respuesta tras reintento exitoso")).toBeInTheDocument();
+      });
+
+      // Second post must have used the exact same idempotencyKey
+      expect(recordedKeys.length).toBe(2);
+      expect(recordedKeys[1]).toBe(initialKey);
+    });
+
+    it("R1-A3: Una conversación sin operación pendiente sigue pudiendo archivarse", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch, patchCalls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Header archive button is enabled
+      const headerArchiveBtn = screen.getByRole("button", { name: "Archivar conversación actual" });
+      expect(headerArchiveBtn).not.toBeDisabled();
+      fireEvent.click(headerArchiveBtn);
+
+      // Dialog opens
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Archivar conversación" })).toBeInTheDocument();
+
+      // Confirm archive
+      const confirmBtn = screen.getByRole("button", { name: "Archivar conversación" });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(patchCalls.some((p) => p.id === convId1)).toBe(true);
+        expect(
+          screen.queryByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+        ).not.toBeInTheDocument();
+      });
+
+      // Conv2 is now selected
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+      ).toBeInTheDocument();
+    });
+
+    it("R1-S1: Carga de mensajes antiguos en A, cambio a B y llegada tardía de A: el scroll de B no se modifica", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveEarlierA: (res: Response) => void = () => {};
+      const delayedEarlierPromise = new Promise<Response>((resolve) => {
+        resolveEarlierA = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch({
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => delayedEarlierPromise,
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Click load earlier for convId1
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      // Now switch to convId2
+      const conv2Btn = screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"));
+      fireEvent.click(conv2Btn);
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })).toBeInTheDocument();
+      });
+
+      // Set scroll position for Conv B
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      let convBScrollTop = 75;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", { get: () => 600, configurable: true });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => convBScrollTop,
+          set: (v: number) => {
+            convBScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      // Now resolve earlier messages for convId1
+      await act(async () => {
+        resolveEarlierA(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-older-a",
+                  turnSequence: 0,
+                  messageRole: "user",
+                  content: "Mensaje tardío de A",
+                  createdAt: "2026-11-15T09:59:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      });
+
+      // Verify Conv B's scrollTop is untouched and message of A is not rendered
+      expect(convBScrollTop).toBe(75);
+      expect(screen.queryByText("Mensaje tardío de A")).not.toBeInTheDocument();
+    });
+
+    it("R1-S2: Carga histórica normal en A: scrollTop se conserva mediante compensación correcta", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let prepended = false;
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-initial-1",
+            turnSequence: 1,
+            messageRole: "user",
+            content: "Mensaje base en A",
+            createdAt: "2026-11-15T10:01:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => {
+          prepended = true;
+          return createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-earlier-prepend",
+                  turnSequence: 0,
+                  messageRole: "assistant",
+                  content: "Mensaje prepend histórico",
+                  createdAt: "2026-11-15T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          });
+        },
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje base en A")).toBeInTheDocument();
+      });
+
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      let currentScrollTop = 150;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", {
+          get: () => (prepended ? 950 : 500),
+          configurable: true,
+        });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => currentScrollTop,
+          set: (v: number) => {
+            currentScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje prepend histórico")).toBeInTheDocument();
+      });
+
+      // Compensation: 150 + (950 - 500) = 600
+      expect(currentScrollTop).toBe(600);
+    });
+
+    it("R1-S3: Turno nuevo en A: autoscroll al fondo funciona", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      const scrollSpy = vi.fn();
+      window.HTMLElement.prototype.scrollIntoView = scrollSpy;
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Consulta nueva para comprobar autoscroll" } });
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText("Respuesta nueva de MisharuDeep")).toBeInTheDocument();
+      });
+
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth" });
+    });
+
+    it("R1-C1: Archivado de conversación activa: selección consistente y sin resurrección por respuesta tardía", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveDelayedConv1Messages: (res: Response) => void = () => {};
+      const delayedConv1Promise = new Promise<Response>((resolve) => {
+        resolveDelayedConv1Messages = resolve;
+      });
+
+      let conv1InitialLoaded = false;
+      const { mockFetch, patchCalls } = setupC1CTestFetch({
+        onConversationGet: (urlStr) => {
+          if (
+            urlStr.includes(`/api/workspace/conversations/${convId1}/messages`) &&
+            conv1InitialLoaded
+          ) {
+            return delayedConv1Promise;
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+      conv1InitialLoaded = true;
+
+      // Archive convId1
+      const headerArchiveBtn = screen.getByRole("button", { name: "Archivar conversación actual" });
+      fireEvent.click(headerArchiveBtn);
+
+      const confirmBtn = screen.getByRole("button", { name: "Archivar conversación" });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(patchCalls.some((p) => p.id === convId1)).toBe(true);
+        expect(
+          screen.queryByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+        ).not.toBeInTheDocument();
+      });
+
+      // convId2 is now the active conversation
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+      ).toBeInTheDocument();
+
+      // Now delayed messages of convId1 resolve late
+      resolveDelayedConv1Messages(
+        createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: "msg-late-resurrection",
+                turnSequence: 10,
+                messageRole: "assistant",
+                content: "Respuesta fantasmal de convId1",
+                createdAt: "2026-11-15T12:00:00Z",
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        })
+      );
+
+      // Verify convId1 is NOT resurrected as active and its late messages are not displayed
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByText("Respuesta fantasmal de convId1")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+      ).toBeInTheDocument();
+    });
+
+    it("R1-C2: Archivado de conversación secundaria: la selección y el estado de la conversación activa se conservan", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      const { mockFetch, patchCalls } = setupC1CTestFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Type draft in convId1
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador activo y preservado en convId1" } });
+
+      // Click archive on convId2 (secondary conversation) from sidebar
+      const conv2ArchiveBtn = screen.getByRole("button", {
+        name: `Archivar conversación ${convId2.substring(0, 8)}`,
+      });
+      fireEvent.click(conv2ArchiveBtn);
+
+      // Dialog opens
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      const confirmBtn = screen.getByRole("button", { name: "Archivar conversación" });
+      fireEvent.click(confirmBtn);
+
+      // convId2 is removed from sidebar
+      await waitFor(() => {
+        expect(patchCalls.some((p) => p.id === convId2)).toBe(true);
+        expect(
+          screen.queryByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })
+        ).not.toBeInTheDocument();
+      });
+
+      // convId1 remains selected
+      expect(
+        screen.getByRole("button", { name: `Archivar conversación ${convId1.substring(0, 8)}` })
+      ).toBeInTheDocument();
+      expect(textarea).toHaveValue("Borrador activo y preservado en convId1");
+      expect(screen.getByText("Respuesta inicial de MisharuDeep")).toBeInTheDocument();
+    });
+  });
+
+  describe("EVII-04-FRONTEND-01C-R2 — Corrección de Consumo Prematuro del Snapshot de Scroll", () => {
+    it("R2-S1: Previene consumo prematuro del snapshot durante render intermedio y restaura exactamente una vez", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveEarlier: (res: Response) => void = () => {};
+      const delayedEarlierPromise = new Promise<Response>((resolve) => {
+        resolveEarlier = resolve;
+      });
+
+      let prepended = false;
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-base-1",
+            turnSequence: 1,
+            messageRole: "user",
+            content: "Mensaje base en A",
+            createdAt: "2026-11-15T10:01:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => delayedEarlierPromise,
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      // A. Seleccionar conversación A
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje base en A")).toBeInTheDocument();
+      });
+
+      // B. Establecer un contenedor de scroll con scrollHeight y scrollTop conocidos
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      expect(scrollDiv).not.toBeNull();
+      let currentScrollTop = 150;
+      let setScrollTopCallCount = 0;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", {
+          get: () => (prepended ? 950 : 500),
+          configurable: true,
+        });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => currentScrollTop,
+          set: (v: number) => {
+            setScrollTopCallCount++;
+            currentScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      // C. Iniciar "Cargar mensajes anteriores"
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      // D & E. Mantener la promesa pendiente y esperar render intermedio provocado por loadingEarlier=true
+      await waitFor(() => {
+        expect(screen.getByText("Cargando mensajes anteriores...")).toBeInTheDocument();
+      });
+
+      // F. Confirmar que el snapshot NO fue consumido ni se modificó scrollTop durante render intermedio
+      expect(currentScrollTop).toBe(150);
+      expect(setScrollTopCallCount).toBe(0);
+
+      // G & H. Resolver la promesa con mensajes anteriores realmente nuevos y simular aumento de scrollHeight
+      prepended = true;
+      await act(async () => {
+        resolveEarlier(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-prepended-new",
+                  turnSequence: 0,
+                  messageRole: "assistant",
+                  content: "Mensaje prepend verdaderamente nuevo",
+                  createdAt: "2026-11-15T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("Mensaje prepend verdaderamente nuevo")).toBeInTheDocument();
+      });
+
+      // I. Verificar compensación exacta: newScrollTop = 150 + (950 - 500) = 600
+      expect(currentScrollTop).toBe(600);
+      expect(setScrollTopCallCount).toBe(1);
+
+      // J. Verificar que la restauración se ejecutó una sola vez (un re-render adicional no vuelve a alterar scrollTop)
+      fireEvent.change(screen.getByPlaceholderText(/Plantee su consulta jurídica/i), {
+        target: { value: "Cambio de texto para forzar re-render" },
+      });
+      expect(currentScrollTop).toBe(600);
+      expect(setScrollTopCallCount).toBe(1);
+    });
+
+    it("R2-S2: Petición histórica pendiente en A, cambio a B, respuesta tardía de A: el scroll de B y sus mensajes permanecen intactos", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let resolveEarlierA: (res: Response) => void = () => {};
+      const delayedEarlierPromise = new Promise<Response>((resolve) => {
+        resolveEarlierA = resolve;
+      });
+
+      const { mockFetch } = setupC1CTestFetch({
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => delayedEarlierPromise,
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(new RegExp(`General ${convId1.substring(0, 8)}`, "i"))).toBeInTheDocument();
+      });
+
+      // Iniciar carga histórica en A
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText("Cargando mensajes anteriores...")).toBeInTheDocument();
+      });
+
+      // Cambio a B
+      const conv2Btn = screen.getByText(new RegExp(`General ${convId2.substring(0, 8)}`, "i"));
+      fireEvent.click(conv2Btn);
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: `Archivar conversación ${convId2.substring(0, 8)}` })).toBeInTheDocument();
+      });
+
+      // Fijar scroll en B
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      let convBScrollTop = 80;
+      let convBSetScrollCount = 0;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", { get: () => 700, configurable: true });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => convBScrollTop,
+          set: (v: number) => {
+            convBSetScrollCount++;
+            convBScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      // Respuesta tardía de A
+      await act(async () => {
+        resolveEarlierA(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "msg-late-from-a",
+                  turnSequence: 0,
+                  messageRole: "user",
+                  content: "Mensaje tardío de conversación A",
+                  createdAt: "2026-11-15T09:59:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      });
+
+      // El scroll de B y sus mensajes permanecen intactos
+      expect(convBScrollTop).toBe(80);
+      expect(convBSetScrollCount).toBe(0);
+      expect(screen.queryByText("Mensaje tardío de conversación A")).not.toBeInTheDocument();
+    });
+
+    it("R2-S3: Petición que falla o devuelve únicamente mensajes duplicados no ejecuta compensación artificial", async () => {
+      mockSearchParams = new URLSearchParams(`conversationId=${convId1}`);
+      let failRequest = false;
+      let duplicateOnly = false;
+
+      const { mockFetch } = setupC1CTestFetch({
+        initialMessages: [
+          {
+            id: "msg-101-1",
+            turnSequence: 1,
+            messageRole: "user",
+            content: "¿Consulta inicial de prueba?",
+            createdAt: "2026-11-15T10:01:00Z",
+          },
+        ],
+        messagesHasMore: true,
+        messagesNextCursor: 1,
+        onEarlierMessagesGet: () => {
+          if (failRequest) {
+            return createJsonResponse(
+              { ok: false, error: { code: "internal_error", message: "Fallo al obtener mensajes" } },
+              500
+            );
+          }
+          if (duplicateOnly) {
+            return createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "msg-101-1",
+                    turnSequence: 1,
+                    messageRole: "user",
+                    content: "¿Consulta inicial de prueba?",
+                    createdAt: "2026-11-15T10:01:00Z",
+                  },
+                ],
+                nextCursor: 1,
+                hasMore: true,
+              },
+            });
+          }
+          return null;
+        },
+      });
+      global.fetch = mockFetch;
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText("¿Consulta inicial de prueba?")).toBeInTheDocument();
+      });
+
+      const scrollDiv = container.querySelector('[class*="messagesScroll"]') as HTMLDivElement | null;
+      let currentScrollTop = 200;
+      let setScrollTopCallCount = 0;
+      if (scrollDiv) {
+        Object.defineProperty(scrollDiv, "scrollHeight", { get: () => 500, configurable: true });
+        Object.defineProperty(scrollDiv, "scrollTop", {
+          get: () => currentScrollTop,
+          set: (v: number) => {
+            setScrollTopCallCount++;
+            currentScrollTop = v;
+          },
+          configurable: true,
+        });
+      }
+
+      // Caso 1: Solicitud con únicamente mensajes duplicados
+      duplicateOnly = true;
+      const loadEarlierBtn = screen.getByRole("button", { name: /Cargar mensajes anteriores/i });
+      fireEvent.click(loadEarlierBtn);
+
+      await waitFor(() => {
+        expect(screen.queryByText("Cargando mensajes anteriores...")).not.toBeInTheDocument();
+      });
+
+      expect(currentScrollTop).toBe(200);
+      expect(setScrollTopCallCount).toBe(0);
+
+      // Caso 2: Solicitud que falla con error 500
+      duplicateOnly = false;
+      failRequest = true;
+      fireEvent.click(screen.getByRole("button", { name: /Cargar mensajes anteriores/i }));
+
+      await waitFor(() => {
+        expect(screen.queryByText("Cargando mensajes anteriores...")).not.toBeInTheDocument();
+      });
+
+      expect(currentScrollTop).toBe(200);
+      expect(setScrollTopCallCount).toBe(0);
+    });
+  });
+  });
 });

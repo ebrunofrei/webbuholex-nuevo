@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   fetchHermesProjects,
   createHermesProject,
   fetchHermesConversations,
   createHermesConversation,
+  archiveHermesConversation,
   fetchHermesMessages,
   sendHermesConversationMessage,
 } from "@/lib/workspace/hermes-client";
@@ -20,6 +21,9 @@ import type {
 import { CognitiveMessageCard } from "./cognitive/cognitive-message-card";
 import { ConsultationStarters } from "./cognitive/consultation-starters";
 import styles from "./hermes-assistant-interface.module.css";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 function generateClientUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -95,6 +99,33 @@ export function HermesAssistantInterface() {
 
   const draftStayButtonRef = useRef<HTMLButtonElement | null>(null);
   const draftDiscardButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Conversation Archiving State (EVII-04-FRONTEND-01C)
+  const [pendingArchiveConversation, setPendingArchiveConversation] =
+    useState<WorkspaceConversationSummaryDto | null>(null);
+  const [isArchiving, setIsArchiving] = useState<boolean>(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+
+  const archiveCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const archiveConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Conversation Keyset Pagination State (EVII-04-FRONTEND-01C)
+  const [conversationsNextCursor, setConversationsNextCursor] = useState<string | null>(null);
+  const [hasMoreConversations, setHasMoreConversations] = useState<boolean>(false);
+  const [loadingMoreConversations, setLoadingMoreConversations] = useState<boolean>(false);
+  const [conversationsPaginationError, setConversationsPaginationError] = useState<string | null>(null);
+
+  // Scroll Restoration State & Refs (EVII-04-FRONTEND-01C-R1 / R2)
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollRestoreRef = useRef<{
+    readonly conversationId: string;
+    readonly selectionGeneration: number;
+    readonly scrollHeight: number;
+    readonly scrollTop: number;
+    ready: boolean;
+  } | null>(null);
+  const lastBottomMessageIdRef = useRef<string | null>(null);
+  const lastSelectedConvForScrollRef = useRef<string | null>(initialConversationId);
 
   const mountedRef = useRef<boolean>(true);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -173,6 +204,55 @@ export function HermesAssistantInterface() {
     };
   }, [pendingTransition]);
 
+  // Manage focus trap and accessibility controls for archive confirmation dialog (EVII-04-FRONTEND-01C)
+  useEffect(() => {
+    if (!pendingArchiveConversation) return;
+
+    // Focus safe action initially
+    archiveCancelButtonRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isArchiving) {
+          setPendingArchiveConversation(null);
+          setArchiveError(null);
+        }
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const cancelBtn = archiveCancelButtonRef.current;
+        const confirmBtn = archiveConfirmButtonRef.current;
+        if (!cancelBtn || !confirmBtn) return;
+
+        const activeEl = document.activeElement;
+
+        if (e.shiftKey) {
+          e.preventDefault();
+          if (activeEl === cancelBtn || (activeEl !== cancelBtn && activeEl !== confirmBtn)) {
+            confirmBtn.focus();
+          } else {
+            cancelBtn.focus();
+          }
+        } else {
+          e.preventDefault();
+          if (activeEl === confirmBtn || (activeEl !== cancelBtn && activeEl !== confirmBtn)) {
+            cancelBtn.focus();
+          } else {
+            confirmBtn.focus();
+          }
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [pendingArchiveConversation, isArchiving]);
+
   // 1. Load initial projects (for project scope)
   useEffect(() => {
     let active = true;
@@ -204,7 +284,7 @@ export function HermesAssistantInterface() {
     const fetchSeq = ++loadConversationsSeqRef.current;
 
     if (targetScope === "general") {
-      const res = await fetchHermesConversations({ scopeKind: "general" }, { limit: 50 });
+      const res = await fetchHermesConversations({ scopeKind: "general" }, { limit: 20 });
       if (!mountedRef.current) return;
       if (
         fetchSeq !== loadConversationsSeqRef.current ||
@@ -226,6 +306,9 @@ export function HermesAssistantInterface() {
         );
 
         setConversations([...pendingLocals, ...res.data.items]);
+        setConversationsNextCursor(res.data.nextCursor);
+        setHasMoreConversations(res.data.hasMore);
+        setConversationsPaginationError(null);
 
         if (res.data.items.length > 0 || pendingLocals.length > 0) {
           const firstId = pendingLocals[0]?.id ?? res.data.items[0]?.id ?? null;
@@ -252,16 +335,21 @@ export function HermesAssistantInterface() {
             conversationId: null,
           };
         }
+      } else {
+        setConversationsPaginationError(res.error.message || "Error al cargar conversaciones.");
       }
     } else {
       if (!targetProjectId) {
         setConversations([]);
         setSelectedConversationId(null);
+        setConversationsNextCursor(null);
+        setHasMoreConversations(false);
+        setConversationsPaginationError(null);
         return;
       }
       const res = await fetchHermesConversations(
         { scopeKind: "project", projectId: targetProjectId },
-        { limit: 50 }
+        { limit: 20 }
       );
       if (!mountedRef.current) return;
       if (
@@ -285,6 +373,9 @@ export function HermesAssistantInterface() {
         );
 
         setConversations([...pendingLocals, ...res.data.items]);
+        setConversationsNextCursor(res.data.nextCursor);
+        setHasMoreConversations(res.data.hasMore);
+        setConversationsPaginationError(null);
 
         if (res.data.items.length > 0 || pendingLocals.length > 0) {
           const firstId = pendingLocals[0]?.id ?? res.data.items[0]?.id ?? null;
@@ -311,6 +402,8 @@ export function HermesAssistantInterface() {
             conversationId: null,
           };
         }
+      } else {
+        setConversationsPaginationError(res.error.message || "Error al cargar conversaciones.");
       }
     }
   }, [scopeKind, selectedProjectId]);
@@ -404,16 +497,60 @@ export function HermesAssistantInterface() {
     };
   }, [selectedConversationId, syncConversationState]);
 
-  // Scroll to bottom on new messages
-  useEffect(() => {
-    if (!loadingEarlier && messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+  // Scroll management: compensation on prepend, smooth autoscroll on turn / processing, auto on switch (EVII-04-FRONTEND-01C-R1)
+  useIsomorphicLayoutEffect(() => {
+    // 1. Conversation switched: prioritize detection of conversation change over historical restoration
+    if (lastSelectedConvForScrollRef.current !== selectedConversationId) {
+      lastSelectedConvForScrollRef.current = selectedConversationId;
+      scrollRestoreRef.current = null; // Invalidate any prior snapshot from previous conversation
+      const lastMsg = messages[messages.length - 1];
+      lastBottomMessageIdRef.current = lastMsg ? lastMsg.id : null;
+      messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+      return;
     }
-  }, [messages, isProcessing, loadingEarlier]);
+
+    // 2. Scroll compensation when earlier messages are prepended (validating conversation identity, generation, and ready flag)
+    if (scrollRestoreRef.current) {
+      if (
+        scrollRestoreRef.current.conversationId !== selectedConversationId ||
+        scrollRestoreRef.current.selectionGeneration !== selectionRef.current.generation
+      ) {
+        scrollRestoreRef.current = null;
+      } else if (scrollRestoreRef.current.ready && messagesScrollRef.current) {
+        const {
+          scrollHeight: prevHeight,
+          scrollTop: prevTop,
+        } = scrollRestoreRef.current;
+
+        const newHeight = messagesScrollRef.current.scrollHeight;
+        const delta = newHeight - prevHeight;
+        messagesScrollRef.current.scrollTop = prevTop + delta;
+        scrollRestoreRef.current = null;
+        return;
+      }
+    }
+
+    // 3. New message added at the bottom or processing started: smooth scroll
+    const currentBottomMsgId = messages.length > 0 ? messages[messages.length - 1]?.id ?? null : null;
+    const hasNewBottomMessage = currentBottomMsgId !== lastBottomMessageIdRef.current;
+    lastBottomMessageIdRef.current = currentBottomMsgId;
+
+    if (!loadingEarlier && (hasNewBottomMessage || isProcessing)) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, isProcessing, loadingEarlier, selectedConversationId]);
 
   // Handle pagination: Load earlier messages
   const handleLoadEarlierMessages = async () => {
-    if (!selectedConversationId || !hasMoreMessages || loadingEarlier || pendingTransition) return;
+    if (
+      !selectedConversationId ||
+      !hasMoreMessages ||
+      loadingEarlier ||
+      pendingTransition ||
+      pendingArchiveConversation
+    ) {
+      return;
+    }
     const targetConversationId = selectedConversationId;
     const originGen = selectionRef.current.generation;
     const originScope = selectionRef.current.scopeKind;
@@ -422,6 +559,20 @@ export function HermesAssistantInterface() {
 
     const firstMsg = messages[0];
     const cursor = olderMessagesCursor ?? (firstMsg ? firstMsg.turnSequence : undefined);
+
+    // Snapshot scroll position before loading earlier messages (EVII-04-FRONTEND-01C-R1 / R2)
+    // Note: ready is initialized to false so intermediate renders (e.g. from setLoadingEarlier(true))
+    // do not prematurely consume or discard the snapshot.
+    const container = messagesScrollRef.current;
+    if (container) {
+      scrollRestoreRef.current = {
+        conversationId: targetConversationId,
+        selectionGeneration: originGen,
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+        ready: false,
+      };
+    }
 
     const res = await fetchHermesMessages(targetConversationId, {
       limit: 50,
@@ -436,6 +587,7 @@ export function HermesAssistantInterface() {
       selectionRef.current.projectId !== originProjectId ||
       selectionRef.current.conversationId !== targetConversationId
     ) {
+      scrollRestoreRef.current = null;
       setLoadingEarlier(false);
       return;
     }
@@ -443,15 +595,80 @@ export function HermesAssistantInterface() {
     if (res.ok) {
       // res.data.items in desc order; reverse to prepend in asc order
       const olderAsc = [...res.data.items].reverse();
+      const existingIds = new Set(messages.map((m) => m.id));
+      const newUnique = olderAsc.filter((m) => !existingIds.has(m.id));
+      if (newUnique.length === 0) {
+        scrollRestoreRef.current = null;
+      } else if (scrollRestoreRef.current) {
+        scrollRestoreRef.current.ready = true;
+      }
       setMessages((prev) => {
-        const existingIds = new Set(prev.map((m) => m.id));
-        const newUnique = olderAsc.filter((m) => !existingIds.has(m.id));
-        return [...newUnique, ...prev];
+        const prevExistingIds = new Set(prev.map((m) => m.id));
+        const toAdd = olderAsc.filter((m) => !prevExistingIds.has(m.id));
+        if (toAdd.length === 0) return prev;
+        return [...toAdd, ...prev];
       });
       setHasMoreMessages(res.data.hasMore);
       setOlderMessagesCursor(res.data.nextCursor);
+    } else {
+      scrollRestoreRef.current = null;
     }
     setLoadingEarlier(false);
+  };
+
+  // Keyset Pagination: Load More Conversations (EVII-04-FRONTEND-01C)
+  const handleLoadMoreConversations = async () => {
+    if (loadingMoreConversations || !hasMoreConversations || !conversationsNextCursor) {
+      return;
+    }
+    setLoadingMoreConversations(true);
+    setConversationsPaginationError(null);
+
+    const targetScope = scopeKind;
+    const targetProjectId = selectedProjectId;
+    const fetchSeq = loadConversationsSeqRef.current;
+
+    const res =
+      targetScope === "general"
+        ? await fetchHermesConversations(
+            { scopeKind: "general" },
+            { limit: 20, cursor: conversationsNextCursor }
+          )
+        : targetProjectId
+        ? await fetchHermesConversations(
+            { scopeKind: "project", projectId: targetProjectId },
+            { limit: 20, cursor: conversationsNextCursor }
+          )
+        : null;
+
+    if (!mountedRef.current) return;
+    if (
+      fetchSeq !== loadConversationsSeqRef.current ||
+      selectionRef.current.scopeKind !== targetScope ||
+      (targetScope === "project" && selectionRef.current.projectId !== targetProjectId)
+    ) {
+      setLoadingMoreConversations(false);
+      return;
+    }
+
+    if (!res || !res.ok) {
+      setLoadingMoreConversations(false);
+      setConversationsPaginationError(
+        res?.error?.message || "Error al cargar más conversaciones."
+      );
+      return;
+    }
+
+    const newItems = res.data.items;
+    setConversations((prev) => {
+      const existingIds = new Set(prev.map((c) => c.id));
+      const filtered = newItems.filter((c) => !existingIds.has(c.id));
+      return [...prev, ...filtered];
+    });
+
+    setConversationsNextCursor(res.data.nextCursor);
+    setHasMoreConversations(res.data.hasMore);
+    setLoadingMoreConversations(false);
   };
 
   // Context Navigation Executors
@@ -478,6 +695,13 @@ export function HermesAssistantInterface() {
     setInputText("");
     setSelectedConversationId(null);
     setConversations([]);
+    setConversationsNextCursor(null);
+    setHasMoreConversations(false);
+    setLoadingMoreConversations(false);
+    setConversationsPaginationError(null);
+    setPendingArchiveConversation(null);
+    setArchiveError(null);
+    scrollRestoreRef.current = null;
     setMessages([]);
     setHasMoreMessages(false);
     setOlderMessagesCursor(null);
@@ -509,6 +733,13 @@ export function HermesAssistantInterface() {
     setInputText("");
     setSelectedConversationId(null);
     setConversations([]);
+    setConversationsNextCursor(null);
+    setHasMoreConversations(false);
+    setLoadingMoreConversations(false);
+    setConversationsPaginationError(null);
+    setPendingArchiveConversation(null);
+    setArchiveError(null);
+    scrollRestoreRef.current = null;
     setMessages([]);
     setHasMoreMessages(false);
     setOlderMessagesCursor(null);
@@ -519,6 +750,7 @@ export function HermesAssistantInterface() {
   };
 
   const executeConversationSelect = (convId: string) => {
+    scrollRestoreRef.current = null;
     setMessages([]);
     setHasMoreMessages(false);
     setOlderMessagesCursor(null);
@@ -617,7 +849,7 @@ export function HermesAssistantInterface() {
 
   // Draft-Protected Interceptors (EVII-04-FRONTEND-01A / R2)
   const handleScopeChange = (newScope: "general" | "project") => {
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation) return;
     if (newScope === scopeKind) return;
     if (!isProcessing && inputText.trim().length > 0) {
       setPendingTransition({ type: "scope", targetScope: newScope });
@@ -627,7 +859,7 @@ export function HermesAssistantInterface() {
   };
 
   const handleProjectSelect = (projectId: string) => {
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation) return;
     if (projectId === selectedProjectId) return;
     if (!isProcessing && inputText.trim().length > 0) {
       setPendingTransition({ type: "project", targetProjectId: projectId });
@@ -637,7 +869,7 @@ export function HermesAssistantInterface() {
   };
 
   const handleConversationSelect = (convId: string) => {
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation) return;
     if (convId === selectedConversationId) return;
     if (!isProcessing && inputText.trim().length > 0) {
       setPendingTransition({ type: "conversation", targetConversationId: convId });
@@ -648,7 +880,7 @@ export function HermesAssistantInterface() {
 
   const handleCreateProject = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation) return;
     const trimmed = newProjectName.trim();
     if (trimmed.length === 0) return;
     if (!isProcessing && inputText.trim().length > 0) {
@@ -659,7 +891,7 @@ export function HermesAssistantInterface() {
   };
 
   const handleCreateConversation = async () => {
-    if (creatingConversationLoading || pendingTransition) return;
+    if (creatingConversationLoading || pendingTransition || pendingArchiveConversation) return;
     if (scopeKind === "project" && !selectedProjectId) return;
     if (!isProcessing && inputText.trim().length > 0) {
       setPendingTransition({ type: "create_conversation" });
@@ -714,9 +946,121 @@ export function HermesAssistantInterface() {
     }
   };
 
+  // Archive Handlers (EVII-04-FRONTEND-01C-R1)
+  const handlePromptArchive = (conv: WorkspaceConversationSummaryDto) => {
+    if (pendingTransition || isArchiving) {
+      return;
+    }
+
+    // Guard against archiving when there is an unresolved HTTP 504 outcome
+    const hasUnresolvedOutcome =
+      pendingRetriesByConversationRef.current.has(conv.id) ||
+      dispatchErrorsByConversationRef.current.get(conv.id)?.code === "provider_outcome_unknown";
+
+    if (hasUnresolvedOutcome) {
+      if (selectionRef.current.conversationId === conv.id) {
+        setDispatchError({
+          code: "provider_outcome_unknown",
+          message:
+            "No es posible archivar esta conversación porque tiene una consulta con resultado incierto (504) pendiente de confirmación o reintento.",
+        });
+      }
+      return;
+    }
+
+    // Guard against archiving during in-flight dispatch
+    if (isProcessing || pendingConversationsRef.current.has(conv.id)) {
+      return;
+    }
+
+    setArchiveError(null);
+    setPendingArchiveConversation(conv);
+  };
+
+  const handleCancelArchive = () => {
+    if (isArchiving) return;
+    setPendingArchiveConversation(null);
+    setArchiveError(null);
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!pendingArchiveConversation || isArchiving) return;
+    const targetConv = pendingArchiveConversation;
+
+    // Double check unresolved outcome and in-flight dispatch guard
+    const hasUnresolvedOutcome =
+      pendingRetriesByConversationRef.current.has(targetConv.id) ||
+      dispatchErrorsByConversationRef.current.get(targetConv.id)?.code === "provider_outcome_unknown";
+
+    if (hasUnresolvedOutcome || pendingConversationsRef.current.has(targetConv.id)) {
+      setIsArchiving(false);
+      setPendingArchiveConversation(null);
+      if (selectionRef.current.conversationId === targetConv.id) {
+        setDispatchError({
+          code: "provider_outcome_unknown",
+          message:
+            "No es posible archivar esta conversación porque tiene una consulta con resultado incierto (504) pendiente de confirmación o reintento.",
+        });
+      }
+      return;
+    }
+
+    setIsArchiving(true);
+    setArchiveError(null);
+
+    const res = await archiveHermesConversation(targetConv.id);
+
+    if (!mountedRef.current) return;
+
+    if (!res.ok) {
+      setIsArchiving(false);
+      const errMsg = res.error.message || "Error al archivar la conversación.";
+      setArchiveError(errMsg);
+      setDispatchError({
+        code: res.error.code || "archive_failed",
+        message: errMsg,
+      });
+      return;
+    }
+
+    const targetId = targetConv.id;
+    pendingCreatedConversationsRef.current.delete(targetId);
+    draftsByConversationRef.current.delete(targetId);
+    idempotencyKeysByConversationRef.current.delete(targetId);
+    pendingRetriesByConversationRef.current.delete(targetId);
+    dispatchErrorsByConversationRef.current.delete(targetId);
+    optimisticMessagesByConversationRef.current.delete(targetId);
+
+    // Deterministically compute remaining list and update React state without nested functional updaters (EVII-04-FRONTEND-01C-R1)
+    const remaining = conversations.filter((c) => c.id !== targetId);
+    setConversations(remaining);
+
+    if (selectedConversationId === targetId) {
+      const nextId = remaining[0]?.id ?? null;
+      loadMessagesSeqRef.current += 1; // Invalidate any in-flight message loads from targetId
+      const nextGen = selectionRef.current.generation + 1;
+      selectionRef.current = {
+        ...selectionRef.current,
+        conversationId: nextId,
+        generation: nextGen,
+      };
+      setSelectedConversationId(nextId);
+      if (!nextId) {
+        setMessages([]);
+        setInputText("");
+        setDispatchError(null);
+        setReplayNotice(false);
+        setIsProcessing(false);
+      }
+    }
+
+    setIsArchiving(false);
+    setPendingArchiveConversation(null);
+  };
+
   // Canonical Draft and Idempotency Change Policy (HERMES-IDEMPOTENCY-01 / EVII-04-COGNITIVE-UI-01A-R1)
   const handleDraftChange = (newText: string) => {
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation) return;
     setInputText(newText);
     if (!selectedConversationId) return;
 
@@ -742,7 +1086,7 @@ export function HermesAssistantInterface() {
 
   // Consultation Starter Handler (EVII-04-COGNITIVE-UI-01A)
   const handleSelectStarter = (starterPrompt: string) => {
-    if (!selectedConversationId || isProcessing || pendingTransition) return;
+    if (!selectedConversationId || isProcessing || pendingTransition || pendingArchiveConversation) return;
     handleDraftChange(starterPrompt);
 
     const textarea = document.getElementById("hermes-message-input");
@@ -754,7 +1098,7 @@ export function HermesAssistantInterface() {
   // Send Message Dispatch Handler
   const handleSendMessage = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (pendingTransition) return;
+    if (pendingTransition || pendingArchiveConversation || isProcessing) return;
     const trimmedMessage = inputText.trim();
     if (trimmedMessage.length === 0 || !selectedConversationId) {
       return;
@@ -905,6 +1249,10 @@ export function HermesAssistantInterface() {
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const selectedConversation = conversations.find((c) => c.id === selectedConversationId);
+  const hasSelectedConvUnresolvedOutcome =
+    selectedConversation !== undefined &&
+    (pendingRetriesByConversationRef.current.has(selectedConversation.id) ||
+      dispatchErrorsByConversationRef.current.get(selectedConversation.id)?.code === "provider_outcome_unknown");
 
   return (
     <div className={styles.container}>
@@ -948,6 +1296,58 @@ export function HermesAssistantInterface() {
                 onClick={handleConfirmTransition}
               >
                 Descartar y cambiar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Archive Confirmation Dialog (EVII-04-FRONTEND-01C) */}
+      {pendingArchiveConversation && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="archive-dialog-title"
+          aria-describedby="archive-dialog-desc"
+          className={styles.draftProtectionOverlay}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              handleCancelArchive();
+            }
+          }}
+        >
+          <div className={styles.draftProtectionCard}>
+            <h4 id="archive-dialog-title" className={styles.draftProtectionTitle}>
+              Archivar conversación
+            </h4>
+            <p id="archive-dialog-desc" className={styles.draftProtectionText}>
+              ¿Está seguro de que desea archivar esta conversación? Dejará de mostrarse en su lista activa de consultas.
+            </p>
+            {archiveError && (
+              <p className={styles.paginationErrorMessage} role="alert">
+                {archiveError}
+              </p>
+            )}
+            <div className={styles.draftProtectionActions}>
+              <button
+                type="button"
+                ref={archiveCancelButtonRef}
+                className={styles.archiveStayButton}
+                onClick={handleCancelArchive}
+                disabled={isArchiving}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                ref={archiveConfirmButtonRef}
+                className={styles.archiveConfirmButton}
+                onClick={handleConfirmArchive}
+                disabled={isArchiving}
+              >
+                {isArchiving ? "Archivando..." : "Archivar conversación"}
               </button>
             </div>
           </div>
@@ -1072,27 +1472,77 @@ export function HermesAssistantInterface() {
             ) : (
               conversations.map((conv) => {
                 const isActive = conv.id === selectedConversationId;
+                const isConvProcessing = isProcessing || pendingConversationsRef.current.has(conv.id);
+                const hasConvUnresolvedOutcome =
+                  pendingRetriesByConversationRef.current.has(conv.id) ||
+                  dispatchErrorsByConversationRef.current.get(conv.id)?.code === "provider_outcome_unknown";
                 return (
                   <li key={conv.id}>
-                    <button
-                      type="button"
-                      className={`${styles.conversationItem} ${isActive ? styles.activeConversation : ""}`}
-                      onClick={() => handleConversationSelect(conv.id)}
-                    >
-                      <span style={{ fontWeight: 600 }}>
-                        {conv.scopeKind === "general" ? "General " : "Proyecto "}
-                        {conv.id.substring(0, 8)}
-                      </span>
-                      <div className={styles.conversationMeta}>
-                        <span>{conv.lastTurnSequence} turnos</span>
-                        <span>{conv.lifecycleStatus}</span>
-                      </div>
-                    </button>
+                    <div className={styles.conversationItemWrapper}>
+                      <button
+                        type="button"
+                        className={`${styles.conversationItem} ${isActive ? styles.activeConversation : ""}`}
+                        onClick={() => handleConversationSelect(conv.id)}
+                      >
+                        <span style={{ fontWeight: 600 }}>
+                          {conv.scopeKind === "general" ? "General " : "Proyecto "}
+                          {conv.id.substring(0, 8)}
+                        </span>
+                        <div className={styles.conversationMeta}>
+                          <span>{conv.lastTurnSequence} turnos</span>
+                          <span>{conv.lifecycleStatus}</span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.archiveIconButton}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePromptArchive(conv);
+                        }}
+                        disabled={
+                          isConvProcessing ||
+                          hasConvUnresolvedOutcome ||
+                          !!pendingTransition ||
+                          isArchiving
+                        }
+                        aria-label={`Archivar conversación ${conv.id.substring(0, 8)}`}
+                        title={
+                          hasConvUnresolvedOutcome
+                            ? "No es posible archivar una conversación con consulta pendiente de resolución (504)"
+                            : "Archivar conversación"
+                        }
+                      >
+                        Archivar
+                      </button>
+                    </div>
                   </li>
                 );
               })
             )}
           </ul>
+          {hasMoreConversations && (
+            <div className={styles.loadMoreConversationsContainer}>
+              <button
+                type="button"
+                className={styles.loadMoreConversationsButton}
+                onClick={handleLoadMoreConversations}
+                disabled={loadingMoreConversations}
+              >
+                {loadingMoreConversations ? "Cargando..." : "Cargar más conversaciones"}
+              </button>
+              {conversationsPaginationError && (
+                <div className={styles.paginationErrorMessage} role="alert">
+                  {conversationsPaginationError}
+                </div>
+              )}
+            </div>
+          )}
+          {!hasMoreConversations && conversationsPaginationError && (
+            <div className={styles.paginationErrorMessage} role="alert">
+              {conversationsPaginationError}
+            </div>
+          )}
         </section>
       </aside>
 
@@ -1112,6 +1562,28 @@ export function HermesAssistantInterface() {
             </p>
           </div>
           <div className={styles.headerRight}>
+            {selectedConversation && (
+              <button
+                type="button"
+                className={styles.headerArchiveButton}
+                onClick={() => handlePromptArchive(selectedConversation)}
+                disabled={
+                  isProcessing ||
+                  pendingConversationsRef.current.has(selectedConversation.id) ||
+                  hasSelectedConvUnresolvedOutcome ||
+                  !!pendingTransition ||
+                  isArchiving
+                }
+                aria-label="Archivar conversación actual"
+                title={
+                  hasSelectedConvUnresolvedOutcome
+                    ? "No es posible archivar una conversación con consulta pendiente de resolución (504)"
+                    : "Archivar conversación actual"
+                }
+              >
+                Archivar
+              </button>
+            )}
             <span className={styles.statusPill}>
               {selectedConversation ? "Cifrado AES-256-GCM" : "Esperando selección"}
             </span>
@@ -1188,7 +1660,7 @@ export function HermesAssistantInterface() {
         )}
 
         {/* Messages Scroll Area */}
-        <div className={styles.messagesScroll}>
+        <div ref={messagesScrollRef} className={styles.messagesScroll}>
           {hasMoreMessages && (
             <div className={styles.loadEarlierContainer}>
               <button

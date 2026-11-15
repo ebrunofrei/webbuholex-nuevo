@@ -641,6 +641,154 @@
   outline-offset: 2px;
 }
 
+/* Conversation Item Wrapper & Archive Action (EVII-04-FRONTEND-01C) */
+.conversationItemWrapper {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  width: 100%;
+}
+
+.archiveIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--bl-muted, #6b7280);
+  background-color: #ffffff;
+  border: 1px solid var(--bl-border, #e5e7eb);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.archiveIconButton:hover:not(:disabled) {
+  color: #991b1b;
+  background-color: #fef2f2;
+  border-color: #fecaca;
+}
+
+.archiveIconButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.headerArchiveButton {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #4b5563;
+  background-color: #f9fafb;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  min-height: 32px;
+}
+
+.headerArchiveButton:hover:not(:disabled) {
+  color: #991b1b;
+  background-color: #fef2f2;
+  border-color: #fecaca;
+}
+
+.headerArchiveButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Conversation Pagination (EVII-04-FRONTEND-01C) */
+.loadMoreConversationsContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.35rem;
+}
+
+.loadMoreConversationsButton {
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--bl-ink, #102a2e);
+  background-color: #f3f4f6;
+  border: 1px solid var(--bl-border, #d1d5db);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  min-height: 30px;
+}
+
+.loadMoreConversationsButton:hover:not(:disabled) {
+  background-color: #e5e7eb;
+}
+
+.loadMoreConversationsButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.paginationErrorMessage {
+  font-size: 0.75rem;
+  color: #991b1b;
+  padding: 0.2rem 0;
+}
+
+.archiveStayButton {
+  padding: 0.55rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid #d1d5db;
+  background-color: #ffffff;
+  color: var(--bl-ink, #102a2e);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  min-height: 38px;
+}
+
+.archiveStayButton:hover {
+  background-color: #f3f4f6;
+  border-color: #9ca3af;
+}
+
+.archiveStayButton:focus-visible {
+  outline: 2px solid var(--bl-ink, #102a2e);
+  outline-offset: 2px;
+}
+
+.archiveConfirmButton {
+  padding: 0.55rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: none;
+  background-color: var(--bl-red, #b83a24);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  min-height: 38px;
+}
+
+.archiveConfirmButton:hover:not(:disabled) {
+  background-color: var(--bl-red-interactive, #d9482b);
+}
+
+.archiveConfirmButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.archiveConfirmButton:focus-visible {
+  outline: 2px solid var(--bl-red, #b83a24);
+  outline-offset: 2px;
+}
+
 @media (max-width: 640px) {
   .draftProtectionActions {
     flex-direction: column-reverse;
