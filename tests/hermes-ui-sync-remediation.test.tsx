@@ -1749,13 +1749,15 @@ describe("Hermes UI Synchronization Remediation Suite (EVII-04-D6-UI-SYNC-FIX)",
         expect(textarea.value).toBe("Borrador exclusivo de c-j-2");
       });
 
-      // Switch back to c-j-1 (input should be cleared because dispatched text matched)
+      // Switch back to c-j-1 (intercepted by draft protection; confirm discard)
       fireEvent.click(screen.getByText(/c-j-1/i));
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
       expect(textarea.value).toBe("");
 
-      // Switch back to c-j-2: draft must still be preserved
+      // Switch back to c-j-2: draft was discarded upon confirmed transition
       fireEvent.click(screen.getByText(/c-j-2/i));
-      expect(textarea.value).toBe("Borrador exclusivo de c-j-2");
+      expect(textarea.value).toBe("");
     });
 
     // Scenario K: Ambiguous timeout (504) retains same idempotencyKey on retry
@@ -1968,8 +1970,10 @@ describe("Hermes UI Synchronization Remediation Suite (EVII-04-D6-UI-SYNC-FIX)",
       fireEvent.change(textarea, { target: { value: "Borrador en General" } });
       expect(textarea.value).toBe("Borrador en General");
 
-      // Switch to Project scope
+      // Switch to Project scope (intercepted by draft protection; confirm discard)
       fireEvent.click(screen.getByRole("tab", { name: /Proyecto/i }));
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
 
       await waitFor(() => {
         expect(screen.getByText(/c-m-prj/i)).toBeInTheDocument();
@@ -2018,8 +2022,10 @@ describe("Hermes UI Synchronization Remediation Suite (EVII-04-D6-UI-SYNC-FIX)",
       fireEvent.change(textarea, { target: { value: "Consulta confidencial ámbito A" } });
       expect(textarea.value).toBe("Consulta confidencial ámbito A");
 
-      // Switch scope
+      // Switch scope (intercepted by draft protection; confirm discard)
       fireEvent.click(screen.getByRole("tab", { name: /Proyecto/i }));
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
 
       // Draft is discarded on scope boundary
       expect(textarea.value).toBe("");

@@ -226,7 +226,7 @@ export function HermesProjectsManager() {
           <h2>No tiene proyectos registrados</h2>
           <p>
             Cree un primer proyecto para estructurar sus asuntos legales e iniciar
-            conversaciones orientadas con el asistente Hermes.
+            conversaciones orientadas con MisharuDeep.
           </p>
           {!isFormOpen && (
             <button

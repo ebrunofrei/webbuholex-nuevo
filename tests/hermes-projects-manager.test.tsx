@@ -36,6 +36,8 @@ describe("HermesProjectsManager Component", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/No tiene proyectos registrados/i)).toBeInTheDocument();
+      expect(screen.getByText(/conversaciones orientadas con MisharuDeep/i)).toBeInTheDocument();
+      expect(screen.queryByText(/asistente Hermes/i)).not.toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /Comenzar con un proyecto/i })).toBeInTheDocument();
   });

@@ -84,6 +84,18 @@ export function HermesAssistantInterface() {
   const [creatingProjectLoading, setCreatingProjectLoading] = useState<boolean>(false);
   const [creatingConversationLoading, setCreatingConversationLoading] = useState<boolean>(false);
 
+  // Draft Protection State (EVII-04-FRONTEND-01A)
+  const [pendingTransition, setPendingTransition] = useState<{
+    readonly type: "scope" | "project" | "conversation" | "create_conversation" | "create_project";
+    readonly targetScope?: "general" | "project";
+    readonly targetProjectId?: string;
+    readonly targetConversationId?: string;
+    readonly projectName?: string;
+  } | null>(null);
+
+  const draftStayButtonRef = useRef<HTMLButtonElement | null>(null);
+  const draftDiscardButtonRef = useRef<HTMLButtonElement | null>(null);
+
   const mountedRef = useRef<boolean>(true);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,6 +124,54 @@ export function HermesAssistantInterface() {
       mountedRef.current = false;
     };
   }, []);
+
+  // Manage focus trap and accessibility controls for draft protection dialog (EVII-04-FRONTEND-01A-R1)
+  useEffect(() => {
+    if (!pendingTransition) return;
+
+    // Focus safe action initially
+    draftStayButtonRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCancelTransition();
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const stayBtn = draftStayButtonRef.current;
+        const discardBtn = draftDiscardButtonRef.current;
+        if (!stayBtn || !discardBtn) return;
+
+        const activeEl = document.activeElement;
+
+        if (e.shiftKey) {
+          // Shift + Tab: reverse navigation within dialog
+          e.preventDefault();
+          if (activeEl === stayBtn || (activeEl !== stayBtn && activeEl !== discardBtn)) {
+            discardBtn.focus();
+          } else {
+            stayBtn.focus();
+          }
+        } else {
+          // Tab: forward navigation within dialog
+          e.preventDefault();
+          if (activeEl === discardBtn || (activeEl !== stayBtn && activeEl !== discardBtn)) {
+            stayBtn.focus();
+          } else {
+            discardBtn.focus();
+          }
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [pendingTransition]);
 
   // 1. Load initial projects (for project scope)
   useEffect(() => {
@@ -267,6 +327,26 @@ export function HermesAssistantInterface() {
     };
   }, [loadConversations]);
 
+  // Synchronize draft, idempotency key, error banner and processing status for an active conversation (EVII-04-FRONTEND-01A-R1)
+  const syncConversationState = useCallback((convId: string) => {
+    const targetDraft = draftsByConversationRef.current.get(convId) ?? "";
+    const pendingRetry = pendingRetriesByConversationRef.current.get(convId);
+    let targetKey: string;
+    if (pendingRetry && targetDraft.trim() === pendingRetry.text) {
+      targetKey = pendingRetry.key;
+    } else {
+      targetKey = idempotencyKeysByConversationRef.current.get(convId) ?? generateClientUuid();
+    }
+    idempotencyKeysByConversationRef.current.set(convId, targetKey);
+    setInputText(targetDraft);
+    setCurrentIdempotencyKey(targetKey);
+
+    const targetError = dispatchErrorsByConversationRef.current.get(convId) ?? null;
+    setDispatchError(targetError);
+
+    setIsProcessing(pendingConversationsRef.current.has(convId));
+  }, []);
+
   // 3. Load messages whenever selectedConversationId changes
   useEffect(() => {
     if (!selectedConversationId) {
@@ -275,6 +355,8 @@ export function HermesAssistantInterface() {
       setOlderMessagesCursor(null);
       return;
     }
+
+    syncConversationState(selectedConversationId);
 
     let active = true;
     const targetConversationId = selectedConversationId;
@@ -320,7 +402,7 @@ export function HermesAssistantInterface() {
     return () => {
       active = false;
     };
-  }, [selectedConversationId]);
+  }, [selectedConversationId, syncConversationState]);
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -331,7 +413,7 @@ export function HermesAssistantInterface() {
 
   // Handle pagination: Load earlier messages
   const handleLoadEarlierMessages = async () => {
-    if (!selectedConversationId || !hasMoreMessages || loadingEarlier) return;
+    if (!selectedConversationId || !hasMoreMessages || loadingEarlier || pendingTransition) return;
     const targetConversationId = selectedConversationId;
     const originGen = selectionRef.current.generation;
     const originScope = selectionRef.current.scopeKind;
@@ -372,17 +454,10 @@ export function HermesAssistantInterface() {
     setLoadingEarlier(false);
   };
 
-  // Explicit Scope Switch Handler
-  const handleScopeChange = (newScope: "general" | "project") => {
-    if (newScope === scopeKind) return;
-
-    // Explicit Rule: Changing scope discards unsent drafts and uncertain operations to prevent cross-scope leakage
-    draftsByConversationRef.current.clear();
-    idempotencyKeysByConversationRef.current.clear();
-    pendingRetriesByConversationRef.current.clear();
-    dispatchErrorsByConversationRef.current.clear();
-    optimisticMessagesByConversationRef.current.clear();
-
+  // Context Navigation Executors
+  const executeScopeChange = (newScope: "general" | "project") => {
+    // EVII-04-FRONTEND-01A-R1: State maps are strictly keyed by conversationId;
+    // preserve in-flight operations and recoverable states across scope transitions.
     loadConversationsSeqRef.current++;
     loadMessagesSeqRef.current++;
 
@@ -416,17 +491,9 @@ export function HermesAssistantInterface() {
     }
   };
 
-  // Project Select Handler
-  const handleProjectSelect = (projectId: string) => {
-    if (projectId === selectedProjectId) return;
-
-    // Explicit Rule: Switching projects discards unsent drafts of previous project
-    draftsByConversationRef.current.clear();
-    idempotencyKeysByConversationRef.current.clear();
-    pendingRetriesByConversationRef.current.clear();
-    dispatchErrorsByConversationRef.current.clear();
-    optimisticMessagesByConversationRef.current.clear();
-
+  const executeProjectSelect = (projectId: string) => {
+    // EVII-04-FRONTEND-01A-R1: State maps are strictly keyed by conversationId;
+    // preserve in-flight operations and recoverable states across project transitions.
     loadConversationsSeqRef.current++;
     loadMessagesSeqRef.current++;
 
@@ -451,15 +518,10 @@ export function HermesAssistantInterface() {
     setIsProcessing(false);
   };
 
-  // Conversation Select Handler with Draft and Idempotency Key Preservation
-  const handleConversationSelect = (convId: string) => {
-    if (convId === selectedConversationId) return;
-
-    // Save previous conversation draft and key before switching
-    if (selectedConversationId) {
-      draftsByConversationRef.current.set(selectedConversationId, inputText);
-      idempotencyKeysByConversationRef.current.set(selectedConversationId, currentIdempotencyKey);
-    }
+  const executeConversationSelect = (convId: string) => {
+    setMessages([]);
+    setHasMoreMessages(false);
+    setOlderMessagesCursor(null);
 
     const nextGen = selectionRef.current.generation + 1;
     selectionRef.current = {
@@ -471,43 +533,14 @@ export function HermesAssistantInterface() {
 
     setSelectedConversationId(convId);
     setReplayNotice(false);
-
-    // Reset messages thread state immediately on conversation switch to prevent cross-conversation leakage
-    setMessages([]);
-    setHasMoreMessages(false);
-    setOlderMessagesCursor(null);
-
-    // Restore draft and key for the newly selected conversation
-    const targetDraft = draftsByConversationRef.current.get(convId) ?? "";
-    const pendingRetry = pendingRetriesByConversationRef.current.get(convId);
-    let targetKey: string;
-    if (pendingRetry && targetDraft.trim() === pendingRetry.text) {
-      targetKey = pendingRetry.key;
-    } else {
-      targetKey = idempotencyKeysByConversationRef.current.get(convId) ?? generateClientUuid();
-    }
-    idempotencyKeysByConversationRef.current.set(convId, targetKey);
-    setInputText(targetDraft);
-    setCurrentIdempotencyKey(targetKey);
-
-    // Restore error banner if the target conversation had an error in this scope
-    const targetError = dispatchErrorsByConversationRef.current.get(convId) ?? null;
-    setDispatchError(targetError);
-
-    // Synchronize isProcessing with active in-flight status of target conversation
-    setIsProcessing(pendingConversationsRef.current.has(convId));
+    syncConversationState(convId);
   };
 
-  // Inline Project Creation
-  const handleCreateProject = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const trimmed = newProjectName.trim();
-    if (trimmed.length === 0) return;
-
+  const executeCreateProject = async (projectName: string) => {
     const originScope = scopeKind;
 
     setCreatingProjectLoading(true);
-    const res = await createHermesProject({ name: trimmed });
+    const res = await createHermesProject({ name: projectName });
     if (!mountedRef.current) return;
 
     if (res.ok) {
@@ -523,13 +556,13 @@ export function HermesAssistantInterface() {
         };
         setNewProjectName("");
         setIsCreatingProject(false);
+        setInputText("");
       }
     }
     setCreatingProjectLoading(false);
   };
 
-  // Conversation Creation
-  const handleCreateConversation = async () => {
+  const executeCreateConversation = async () => {
     if (creatingConversationLoading) return;
     if (scopeKind === "project" && !selectedProjectId) return;
 
@@ -537,12 +570,6 @@ export function HermesAssistantInterface() {
 
     const originScope = scopeKind;
     const originProjectId = scopeKind === "project" ? selectedProjectId : null;
-
-    // Save draft of current conversation before creating a new one
-    if (selectedConversationId) {
-      draftsByConversationRef.current.set(selectedConversationId, inputText);
-      idempotencyKeysByConversationRef.current.set(selectedConversationId, currentIdempotencyKey);
-    }
 
     const res =
       scopeKind === "general"
@@ -555,7 +582,6 @@ export function HermesAssistantInterface() {
     if (!mountedRef.current) return;
 
     if (res.ok) {
-      // Guard: Ensure user has not switched scope or project during creation
       if (
         selectionRef.current.scopeKind === originScope &&
         selectionRef.current.projectId === originProjectId
@@ -589,8 +615,108 @@ export function HermesAssistantInterface() {
     setCreatingConversationLoading(false);
   };
 
+  // Draft-Protected Interceptors (EVII-04-FRONTEND-01A / R2)
+  const handleScopeChange = (newScope: "general" | "project") => {
+    if (pendingTransition) return;
+    if (newScope === scopeKind) return;
+    if (!isProcessing && inputText.trim().length > 0) {
+      setPendingTransition({ type: "scope", targetScope: newScope });
+      return;
+    }
+    executeScopeChange(newScope);
+  };
+
+  const handleProjectSelect = (projectId: string) => {
+    if (pendingTransition) return;
+    if (projectId === selectedProjectId) return;
+    if (!isProcessing && inputText.trim().length > 0) {
+      setPendingTransition({ type: "project", targetProjectId: projectId });
+      return;
+    }
+    executeProjectSelect(projectId);
+  };
+
+  const handleConversationSelect = (convId: string) => {
+    if (pendingTransition) return;
+    if (convId === selectedConversationId) return;
+    if (!isProcessing && inputText.trim().length > 0) {
+      setPendingTransition({ type: "conversation", targetConversationId: convId });
+      return;
+    }
+    executeConversationSelect(convId);
+  };
+
+  const handleCreateProject = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (pendingTransition) return;
+    const trimmed = newProjectName.trim();
+    if (trimmed.length === 0) return;
+    if (!isProcessing && inputText.trim().length > 0) {
+      setPendingTransition({ type: "create_project", projectName: trimmed });
+      return;
+    }
+    await executeCreateProject(trimmed);
+  };
+
+  const handleCreateConversation = async () => {
+    if (creatingConversationLoading || pendingTransition) return;
+    if (scopeKind === "project" && !selectedProjectId) return;
+    if (!isProcessing && inputText.trim().length > 0) {
+      setPendingTransition({ type: "create_conversation" });
+      return;
+    }
+    await executeCreateConversation();
+  };
+
+  const handleCancelTransition = () => {
+    setPendingTransition(null);
+    const textarea = document.getElementById("hermes-message-input");
+    if (textarea instanceof HTMLTextAreaElement) {
+      textarea.focus();
+    }
+  };
+
+  const handleConfirmTransition = () => {
+    if (!pendingTransition) return;
+    const transition = pendingTransition;
+    setPendingTransition(null);
+
+    // Discard unsent draft on user confirmation
+    setInputText("");
+    if (selectedConversationId) {
+      draftsByConversationRef.current.delete(selectedConversationId);
+    }
+
+    switch (transition.type) {
+      case "scope":
+        if (transition.targetScope) {
+          executeScopeChange(transition.targetScope);
+        }
+        break;
+      case "project":
+        if (transition.targetProjectId) {
+          executeProjectSelect(transition.targetProjectId);
+        }
+        break;
+      case "conversation":
+        if (transition.targetConversationId) {
+          executeConversationSelect(transition.targetConversationId);
+        }
+        break;
+      case "create_conversation":
+        void executeCreateConversation();
+        break;
+      case "create_project":
+        if (transition.projectName) {
+          void executeCreateProject(transition.projectName);
+        }
+        break;
+    }
+  };
+
   // Canonical Draft and Idempotency Change Policy (HERMES-IDEMPOTENCY-01 / EVII-04-COGNITIVE-UI-01A-R1)
   const handleDraftChange = (newText: string) => {
+    if (pendingTransition) return;
     setInputText(newText);
     if (!selectedConversationId) return;
 
@@ -616,7 +742,7 @@ export function HermesAssistantInterface() {
 
   // Consultation Starter Handler (EVII-04-COGNITIVE-UI-01A)
   const handleSelectStarter = (starterPrompt: string) => {
-    if (!selectedConversationId || isProcessing) return;
+    if (!selectedConversationId || isProcessing || pendingTransition) return;
     handleDraftChange(starterPrompt);
 
     const textarea = document.getElementById("hermes-message-input");
@@ -628,6 +754,7 @@ export function HermesAssistantInterface() {
   // Send Message Dispatch Handler
   const handleSendMessage = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (pendingTransition) return;
     const trimmedMessage = inputText.trim();
     if (trimmedMessage.length === 0 || !selectedConversationId) {
       return;
@@ -763,26 +890,15 @@ export function HermesAssistantInterface() {
         });
       }
 
-      if (
-        selectionRef.current.scopeKind === originScopeKind &&
-        selectionRef.current.projectId === originProjectId
-      ) {
-        dispatchErrorsByConversationRef.current.set(originConversationId, errorEntry);
-      }
+      // Failed dispatch:
+      // EVII-04-FRONTEND-01A-R1: Always preserve error, draft and idempotency key
+      // for originConversationId regardless of navigation, without polluting active selection.
+      dispatchErrorsByConversationRef.current.set(originConversationId, errorEntry);
+      draftsByConversationRef.current.set(originConversationId, trimmedMessage);
+      idempotencyKeysByConversationRef.current.set(originConversationId, originIdempotencyKey);
 
       if (isCurrentSelection) {
         setDispatchError(errorEntry);
-      } else {
-        // Stale error from previous conversation:
-        // Do NOT overwrite current selection's error banner!
-        // ONLY preserve draft and key if still in the same scope and project
-        if (
-          selectionRef.current.scopeKind === originScopeKind &&
-          selectionRef.current.projectId === originProjectId
-        ) {
-          draftsByConversationRef.current.set(originConversationId, trimmedMessage);
-          idempotencyKeysByConversationRef.current.set(originConversationId, originIdempotencyKey);
-        }
       }
     }
   };
@@ -792,6 +908,52 @@ export function HermesAssistantInterface() {
 
   return (
     <div className={styles.container}>
+      {/* Draft Protection Confirmation Dialog (EVII-04-FRONTEND-01A / R2) */}
+      {pendingTransition && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="draft-protection-title"
+          aria-describedby="draft-protection-desc"
+          className={styles.draftProtectionOverlay}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              handleCancelTransition();
+            }
+          }}
+        >
+          <div className={styles.draftProtectionCard}>
+            <h4 id="draft-protection-title" className={styles.draftProtectionTitle}>
+              Borrador sin enviar
+            </h4>
+            <p id="draft-protection-desc" className={styles.draftProtectionText}>
+              Tiene un mensaje en redacción que no ha sido enviado. Para proteger la
+              confidencialidad entre contextos, este borrador no se transferirá al nuevo destino.
+            </p>
+            <div className={styles.draftProtectionActions}>
+              <button
+                type="button"
+                ref={draftStayButtonRef}
+                className={styles.draftStayButton}
+                onClick={handleCancelTransition}
+              >
+                Permanecer y seguir escribiendo
+              </button>
+              <button
+                type="button"
+                ref={draftDiscardButtonRef}
+                className={styles.draftDiscardButton}
+                onClick={handleConfirmTransition}
+              >
+                Descartar y cambiar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Left Sidebar: Scope, Projects and Conversations */}
       <aside className={styles.sidebar} aria-label="Gestión de proyectos y conversaciones">
         {/* Scope Selector */}
@@ -833,7 +995,9 @@ export function HermesAssistantInterface() {
               <button
                 type="button"
                 className={styles.smallButton}
-                onClick={() => setIsCreatingProject((v) => !v)}
+                onClick={() => {
+                  if (!pendingTransition) setIsCreatingProject((v) => !v);
+                }}
               >
                 {isCreatingProject ? "Cerrar" : "+ Nuevo"}
               </button>
@@ -963,14 +1127,25 @@ export function HermesAssistantInterface() {
                 : styles.alertDanger
             }`}
             role="alert"
+            aria-live="assertive"
           >
             <strong>
-              {dispatchError.code === "provider_outcome_unknown"
-                ? "Resultado Incierto (Timeout de Proveedor)"
+              {dispatchError.code === "idempotency_conflict"
+                ? "Conflicto de Idempotencia"
+                : dispatchError.code === "provider_dispatch_already_started"
+                ? "Operación en Curso"
+                : dispatchError.code === "conversation_inactive"
+                ? "Conversación Inactiva"
                 : dispatchError.code === "quota_exhausted"
                 ? "Límite de Cuota Alcanzado"
                 : dispatchError.code === "subject_concurrency_conflict"
-                ? "Conflicto de Concurrencia"
+                ? "Mensaje en Procesamiento Simultáneo"
+                : dispatchError.code === "provider_daily_limit_exhausted"
+                ? "Capacidad Diaria del Servicio Completada"
+                : dispatchError.code === "control_unavailable" || dispatchError.code === "http_503"
+                ? "Servicio Temporalmente No Disponible"
+                : dispatchError.code === "provider_outcome_unknown"
+                ? "Resultado Incierto (Timeout de Proveedor)"
                 : "Error en el Despacho"}
             </strong>
             <span>{dispatchError.message}</span>
@@ -978,6 +1153,25 @@ export function HermesAssistantInterface() {
               <small style={{ marginTop: "0.25rem", color: "#78350f" }}>
                 Por políticas de seguridad, BúhoLex no ejecuta reintentos automáticos
                 ante respuestas inciertas. Verifique su historial antes de reenviar manualmente.
+              </small>
+            )}
+            {(dispatchError.code === "control_unavailable" || dispatchError.code === "http_503") && (
+              <small style={{ marginTop: "0.25rem", color: "#991b1b" }}>
+                El servicio conversacional no se encuentra disponible temporalmente.
+                No ha sido posible confirmar el estado final de la operación.
+                Consulte el historial de la conversación antes de intentar nuevamente.
+              </small>
+            )}
+            {dispatchError.code === "idempotency_conflict" && (
+              <small style={{ marginTop: "0.25rem", color: "#991b1b" }}>
+                La clave de esta solicitud ya está asociada a una operación con parámetros diferentes.
+                Verifique el estado de la conversación antes de iniciar una nueva consulta.
+              </small>
+            )}
+            {dispatchError.code === "provider_dispatch_already_started" && (
+              <small style={{ marginTop: "0.25rem", color: "#991b1b" }}>
+                La solicitud ya se encuentra en despacho hacia el motor de inferencia.
+                Espere a que finalice sin enviar duplicados.
               </small>
             )}
           </div>
@@ -1014,15 +1208,16 @@ export function HermesAssistantInterface() {
               <p>
                 {scopeKind === "general"
                   ? "Elija una conversación general o cree una nueva con '+ Nueva' para consultar a MisharuDeep."
-                  : "Elija una conversación de la lista lateral o cree una nueva para comenzar a analizar documentos y jurisprudencia con MisharuDeep."}
+                  : "Elija una conversación de la lista lateral o cree una nueva para interactuar con MisharuDeep en este proyecto."}
               </p>
             </div>
           ) : messages.length === 0 && !isProcessing ? (
             <div className={styles.emptyConversationPrompt}>
               <h4>Conversación iniciada</h4>
               <p>
-                Plantee su consulta jurídica a continuación. MisharuDeep procesará su solicitud con
-                fundamentos normativos y citas jurisprudenciales recuperadas.
+                {scopeKind === "general"
+                  ? "MisharuDeep está preparado para recibir tu consulta. Las funciones de análisis y consulta de fuentes estarán disponibles según los servicios habilitados."
+                  : "Esta conversación pertenece al proyecto seleccionado. Los documentos y las fuentes solo podrán utilizarse cuando estén disponibles y autorizados."}
               </p>
               <ConsultationStarters
                 scopeKind={scopeKind}
@@ -1072,8 +1267,8 @@ export function HermesAssistantInterface() {
 
         {/* Message Composer */}
         <form onSubmit={handleSendMessage} className={styles.composerArea}>
-          <label htmlFor="hermes-message-input" style={{ position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0, 0, 0, 0)" }}>
-            Consulta jurídica
+          <label htmlFor="hermes-message-input" className={styles.visuallyHidden}>
+            Consulta jurídica para MisharuDeep
           </label>
           <textarea
             id="hermes-message-input"
@@ -1088,12 +1283,16 @@ export function HermesAssistantInterface() {
             disabled={!selectedConversationId || isProcessing}
             maxLength={20000}
             rows={3}
+            aria-label="Consulta jurídica para MisharuDeep"
+            aria-describedby="composer-char-count"
+            aria-invalid={dispatchError ? "true" : undefined}
           />
           <div className={styles.composerBottom}>
-            <span className={styles.charCount}>{inputText.length} / 20000</span>
+            <span id="composer-char-count" className={styles.charCount}>{inputText.length} / 20000</span>
             <button
               type="submit"
               className={styles.sendButton}
+              aria-busy={isProcessing}
               disabled={
                 !selectedConversationId ||
                 isProcessing ||

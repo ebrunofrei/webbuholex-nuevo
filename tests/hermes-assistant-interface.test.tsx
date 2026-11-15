@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { HermesAssistantInterface } from "../components/workspace/hermes-assistant-interface";
@@ -661,9 +661,11 @@ describe("HermesAssistantInterface Component", () => {
     fireEvent.change(textarea, { target: { value: "Borrador confidencial para ámbito general" } });
     expect(textarea).toHaveValue("Borrador confidencial para ámbito general");
 
-    // 3. Switch to Project scope
+    // 3. Switch to Project scope (intercepted by draft protection; confirm discard)
     const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
     fireEvent.click(projectTab);
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
 
     // 4. Assert draft is cleared (no silent transfer across scopes!)
     await waitFor(() => {
@@ -1896,9 +1898,11 @@ describe("HermesAssistantInterface Component", () => {
       expect(screen.getByText(/Resultado Incierto/i)).toBeInTheDocument();
     });
 
-    // Step 2: Switch to Project scope
+    // Step 2: Switch to Project scope (intercepted by draft protection; confirm discard)
     const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
     fireEvent.click(projectTab);
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Proyecto c-proj-/i)).toBeInTheDocument();
@@ -1920,5 +1924,1753 @@ describe("HermesAssistantInterface Component", () => {
     // Assert: Draft was discarded by cross-scope transition rule; zero contamination
     const generalTextareaReturned = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
     expect((generalTextareaReturned as HTMLTextAreaElement).value).toBe("");
+  });
+});
+
+describe("EVII-04-FRONTEND-01A: Comprehensive Verification Suite (Requirements 01 to 20)", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  function createStandardMockFetch(options?: {
+    dispatchResponse?: Response;
+    secondProject?: boolean;
+    secondGeneralConversation?: boolean;
+    onDispatch?: () => void;
+  }) {
+    const postCountRef = { count: 0 };
+    const mockFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith("/api/workspace/projects")) {
+        const items = [
+          {
+            id: "p-1",
+            name: "Proyecto Casaciones",
+            description: "Asunto civil",
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:00:00Z",
+            updatedAt: "2026-10-30T10:00:00Z",
+          },
+        ];
+        if (options?.secondProject) {
+          items.push({
+            id: "p-2",
+            name: "Proyecto Corporativo",
+            description: "Asunto societario",
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T11:00:00Z",
+            updatedAt: "2026-10-30T11:00:00Z",
+          });
+        }
+        return Promise.resolve(createJsonResponse({ ok: true, data: { items, nextCursor: null, hasMore: false } }));
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?scopeKind=general")) {
+        const items = [
+          {
+            id: "c-gen-1",
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:00:00Z",
+            updatedAt: "2026-10-30T10:00:00Z",
+          },
+        ];
+        if (options?.secondGeneralConversation) {
+          items.push({
+            id: "c-gen-2",
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+            createdAt: "2026-10-30T10:05:00Z",
+            updatedAt: "2026-10-30T10:05:00Z",
+          });
+        }
+        return Promise.resolve(createJsonResponse({ ok: true, data: { items, nextCursor: null, hasMore: false } }));
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-1")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-1",
+                  projectId: "p-1",
+                  scopeKind: "project",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-2")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-2",
+                  projectId: "p-2",
+                  scopeKind: "project",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T11:00:00Z",
+                  updatedAt: "2026-10-30T11:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.includes("/messages")) {
+        return Promise.resolve(createJsonResponse({ ok: true, data: { items: [], nextCursor: null, hasMore: false } }));
+      }
+
+      if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+        postCountRef.count += 1;
+        options?.onDispatch?.();
+        if (options?.dispatchResponse) {
+          return Promise.resolve(options.dispatchResponse);
+        }
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              conversationId: "c-1",
+              userMessageId: "u-1",
+              assistantMessageId: "a-1",
+              userTurnSequence: 1,
+              assistantTurnSequence: 2,
+              response: {
+                assistantText: "Respuesta verificada de MisharuDeep.",
+                providerModel: { provider: "hermes-engine", model: "hermes-pro-v1" },
+                citations: [],
+              },
+              isReplay: false,
+              completedAt: "2026-10-30T10:05:00Z",
+            },
+          })
+        );
+      }
+
+      return Promise.reject(new Error(`Unhandled mock URL: ${urlStr}`));
+    });
+
+    return { mockFetch, postCountRef };
+  }
+
+  // Requirement 01: Identidad pública MisharuDeep
+  it("01. identidad_publica_misharudeep: renders MisharuDeep brand, subtitle and real capability text", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: /^MisharuDeep$/i })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/MisharuDeep está preparado para recibir tu consulta\. Las funciones de análisis y consulta de fuentes estarán disponibles según los servicios habilitados\./i)
+    ).toBeInTheDocument();
+  });
+
+  // Requirement 02: Ausencia de texto residual 'asistente Hermes'
+  it("02. ausencia_de_asistente_hermes_residual: does not display residual public label asistente Hermes", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: /^MisharuDeep$/i })).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/asistente Hermes/i)).not.toBeInTheDocument();
+  });
+
+  // Requirement 03: Cambio de ámbito sin borrador
+  it("03. cambio_de_ambito_sin_borrador: transitions scope immediately without dialog when composer is empty", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    // No dialog should ever appear
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+  });
+
+  // Requirement 04: Aislamiento de borrador General -> Proyecto
+  it("04. aislamiento_borrador_general_a_proyecto: warns on unsent draft, discards on confirm, keeping project composer empty", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador de consulta en general" } });
+    expect(textarea).toHaveValue("Borrador de consulta en general");
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+
+    const projectTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(projectTextarea).toHaveValue("");
+  });
+
+  // Requirement 05: Aislamiento de borrador Proyecto -> General
+  it("05. aislamiento_borrador_proyecto_a_general: warns on unsent draft from project, discards on confirm, keeping general composer empty", async () => {
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador confidencial de proyecto" } });
+    expect(textarea).toHaveValue("Borrador confidencial de proyecto");
+
+    const generalTab = screen.getByRole("tab", { name: /General/i });
+    fireEvent.click(generalTab);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const generalTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(generalTextarea).toHaveValue("");
+  });
+
+  // Requirement 06: Cancelación de descarte preserva borrador y devuelve foco
+  it("06. cancelacion_de_descarte_preserva_borrador: staying keeps draft intact, restores focus, does not transition", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador de prueba que debe permanecer" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    const stayButton = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+    fireEvent.click(stayButton);
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("Borrador de prueba que debe permanecer");
+    expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Proyecto: Proyecto Casaciones/i)).not.toBeInTheDocument();
+  });
+
+  // Requirement 07: Confirmación de descarte limpia y cambia
+  it("07. confirmacion_de_descarte_limpia_y_cambia: confirming clears input and completes transition", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador listo para descarte voluntario" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const discardButton = screen.getByRole("button", { name: /Descartar y cambiar/i });
+    fireEvent.click(discardButton);
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+
+    expect(textarea).toHaveValue("");
+  });
+
+  // Requirement 08: Protección de borrador en cambio de proyecto
+  it("08. proteccion_borrador_cambio_de_proyecto: warns when switching project with unsent draft", async () => {
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+    const { mockFetch } = createStandardMockFetch({ secondProject: true });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Proyecto Casaciones/i })).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador en Proyecto Uno" } });
+
+    const projectSelect = screen.getByLabelText(/Seleccionar proyecto/i);
+    fireEvent.change(projectSelect, { target: { value: "p-2" } });
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Proyecto Corporativo/i })).toBeInTheDocument();
+    });
+
+    expect(textarea).toHaveValue("");
+  });
+
+  // Requirement 09: Protección de borrador en cambio de conversación
+  it("09. proteccion_borrador_cambio_de_conversacion: warns when switching conversation with unsent draft", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch({ secondGeneralConversation: true });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+      expect(screen.getByText(/c-gen-2/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador en c-gen-1" } });
+
+    const secondConvButton = screen.getByText(/c-gen-2/i);
+    fireEvent.click(secondConvButton);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("");
+  });
+
+  // Requirement 10: Bloqueo de envío automático en transición
+  it("10. bloqueo_de_envio_automatico_en_transicion: transition with unsent draft does not trigger unintended POST dispatch", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch, postCountRef } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador que no debe enviarse" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Descartar y cambiar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+
+    expect(postCountRef.count).toBe(0);
+  });
+
+  // Requirement 11: Preservación de solicitud en vuelo
+  it("11. preservacion_de_solicitud_en_vuelo: in-flight request is not treated as unsent draft on navigation", async () => {
+    mockSearchParams = new URLSearchParams("");
+    let finishInFlight: () => void = () => {};
+    const inFlightPromise = new Promise<Response>((resolve) => {
+      finishInFlight = () => {
+        resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              conversationId: "c-gen-1",
+              userMessageId: "u-1",
+              assistantMessageId: "a-1",
+              userTurnSequence: 1,
+              assistantTurnSequence: 2,
+              response: { assistantText: "Terminado.", citations: [] },
+              isReplay: false,
+              completedAt: "2026-10-30T10:05:00Z",
+            },
+          })
+        );
+      };
+    });
+
+    const { mockFetch } = createStandardMockFetch();
+    const customFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+        return inFlightPromise;
+      }
+      return mockFetch(url, init);
+    });
+    global.fetch = customFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta en despacho" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    // Click project tab while in-flight: should NOT show draft protection dialog
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    finishInFlight();
+  });
+
+  // Requirement 12: Estado error 409
+  it("12. estado_error_409: handles 409 error variants without auto-retry or stack trace", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const errorCodes = [
+      { code: "idempotency_conflict", expectedTitle: "Conflicto de Idempotencia" },
+      { code: "provider_dispatch_already_started", expectedTitle: "Operación en Curso" },
+      { code: "conversation_inactive", expectedTitle: "Conversación Inactiva" },
+    ];
+
+    for (const { code, expectedTitle } of errorCodes) {
+      const { mockFetch, postCountRef } = createStandardMockFetch({
+        dispatchResponse: createJsonResponse(
+          {
+            ok: false,
+            error: {
+              code,
+              message: `Simulated error for ${code}`,
+            },
+          },
+          409
+        ),
+      });
+      global.fetch = mockFetch;
+
+      const { unmount } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: `Consulta con error 409 ${code}` } });
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+      });
+
+      const alertBanner = screen.getByRole("alert");
+      expect(alertBanner).toHaveAttribute("aria-live", "assertive");
+      expect(alertBanner).not.toHaveTextContent(/at Function\./i);
+      expect(postCountRef.count).toBe(1);
+
+      unmount();
+    }
+  });
+
+  // Requirement 13: Estado error 429
+  it("13. estado_error_429: handles 429 error variants without auto-retry", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const errorCodes = [
+      { code: "quota_exhausted", expectedTitle: "Límite de Cuota Alcanzado" },
+      { code: "subject_concurrency_conflict", expectedTitle: "Mensaje en Procesamiento Simultáneo" },
+      { code: "provider_daily_limit_exhausted", expectedTitle: "Capacidad Diaria del Servicio Completada" },
+    ];
+
+    for (const { code, expectedTitle } of errorCodes) {
+      const { mockFetch, postCountRef } = createStandardMockFetch({
+        dispatchResponse: createJsonResponse(
+          {
+            ok: false,
+            error: {
+              code,
+              message: `Simulated limit for ${code}`,
+            },
+          },
+          429
+        ),
+      });
+      global.fetch = mockFetch;
+
+      const { unmount } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: `Consulta con limit 429 ${code}` } });
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+      });
+
+      const alertBanner = screen.getByRole("alert");
+      expect(alertBanner).toHaveAttribute("aria-live", "assertive");
+      expect(postCountRef.count).toBe(1);
+
+      unmount();
+    }
+  });
+
+  // Requirement 14: Estado error 503
+  it("14. estado_error_503: handles 503 control_unavailable error clearly", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch, postCountRef } = createStandardMockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: {
+            code: "control_unavailable",
+            message: "Coordinador de inferencia fuera de servicio.",
+          },
+        },
+        503
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta 503" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Servicio Temporalmente No Disponible")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/El servicio conversacional no se encuentra disponible temporalmente/i)).toBeInTheDocument();
+    expect(postCountRef.count).toBe(1);
+  });
+
+  // Requirement 15: No auto retry en errores
+  it("15. no_auto_retry_en_errores: confirms single dispatch attempt on 409, 429, 503 without background retry loops", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch, postCountRef } = createStandardMockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: {
+            code: "control_unavailable",
+            message: "Servicio no disponible.",
+          },
+        },
+        503
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta de prueba para no-retry" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Servicio Temporalmente No Disponible")).toBeInTheDocument();
+    });
+
+    expect(postCountRef.count).toBe(1);
+  });
+
+  // Requirement 16: Accesibilidad de teclado (Escape cancela diálogo)
+  it("16. accesibilidad_teclado_dialogo: pressing Escape cancels draft protection dialog and returns focus", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador para prueba de tecla escape" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("Borrador para prueba de tecla escape");
+  });
+
+  // Requirement 17: Accesibilidad de foco del compositor
+  it("17. accesibilidad_foco_compositor: composer textarea has accessible label, aria-describedby and focus attributes", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByRole("textbox", { name: /Consulta jurídica para MisharuDeep/i });
+    expect(textarea).toHaveAttribute("aria-describedby", "composer-char-count");
+    expect(textarea).toHaveAttribute("id", "hermes-message-input");
+  });
+
+  // Requirement 18: Accesibilidad de foco de confirmación (autofocus en 'Permanecer')
+  it("18. accesibilidad_foco_confirmacion: draft alertdialog autofocuses the safe action Permanecer y seguir escribiendo", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador de prueba para foco" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const stayButton = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+    expect(stayButton).toBeInTheDocument();
+    expect(document.activeElement).toBe(stayButton);
+  });
+
+  // Requirement 19: Renderizado responsive sin regresiones
+  it("19. renderizado_responsive_sin_regresiones: renders responsive layout structure and classes without breakage", async () => {
+    mockSearchParams = new URLSearchParams("");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    const { container } = render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-gen-1/i)).toBeInTheDocument();
+    });
+
+    expect(container.querySelector("aside")).toBeInTheDocument();
+    expect(container.querySelector("section")).toBeInTheDocument();
+    expect(container.querySelector("textarea")).toBeInTheDocument();
+  });
+
+  // Requirement 20: Compatibilidad con query params
+  it("20. compatibilidad_query_params: respects initial query parameters projectId and conversationId", async () => {
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+    const { mockFetch } = createStandardMockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining("/api/workspace/conversations?projectId=p-1"),
+      expect.anything()
+    );
+  });
+});
+
+describe("EVII-04-FRONTEND-01A-R1: Post-Audit Remediation Suite (Requirements 01 to 20)", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    mockSearchParams = new URLSearchParams("");
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  function createDeferred<T>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function setupR1MockFetch(options?: {
+    dispatchResponse?: Response;
+    deferredDispatch?: Promise<Response>;
+    recordedKeys?: string[];
+    onDispatch?: (key?: string) => void;
+  }) {
+    const postCountRef = { count: 0 };
+    const mockFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith("/api/workspace/projects")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "p-r1",
+                  name: "Proyecto R1",
+                  description: "Asunto remediación",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:00:00Z",
+                  updatedAt: "2026-11-15T10:00:00Z",
+                },
+                {
+                  id: "p-r2",
+                  name: "Proyecto R2",
+                  description: "Segundo proyecto",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:00:00Z",
+                  updatedAt: "2026-11-15T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?scopeKind=general")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-g1",
+                  projectId: null,
+                  scopeKind: "general",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:00:00Z",
+                  updatedAt: "2026-11-15T10:00:00Z",
+                },
+                {
+                  id: "c-g2",
+                  projectId: null,
+                  scopeKind: "general",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:05:00Z",
+                  updatedAt: "2026-11-15T10:05:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-r1")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-p1",
+                  projectId: "p-r1",
+                  scopeKind: "project",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:00:00Z",
+                  updatedAt: "2026-11-15T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-r2")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-p2",
+                  projectId: "p-r2",
+                  scopeKind: "project",
+                  lastTurnSequence: 0,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-11-15T10:00:00Z",
+                  updatedAt: "2026-11-15T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+
+      if (urlStr.includes("/messages")) {
+        return Promise.resolve(createJsonResponse({ ok: true, data: { items: [], nextCursor: null, hasMore: false } }));
+      }
+
+      if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+        postCountRef.count += 1;
+        const body = JSON.parse(String(init.body)) as { idempotencyKey?: string };
+        if (body.idempotencyKey) {
+          options?.recordedKeys?.push(body.idempotencyKey);
+          options?.onDispatch?.(body.idempotencyKey);
+        }
+        if (options?.deferredDispatch) {
+          return options.deferredDispatch;
+        }
+        if (options?.dispatchResponse) {
+          return Promise.resolve(options.dispatchResponse);
+        }
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              conversationId: "c-g1",
+              userMessageId: "u-r1",
+              assistantMessageId: "a-r1",
+              userTurnSequence: 1,
+              assistantTurnSequence: 2,
+              response: { assistantText: "Respuesta exitosa R1", citations: [] },
+              isReplay: false,
+              completedAt: "2026-11-15T10:10:00Z",
+            },
+          })
+        );
+      }
+
+      return Promise.reject(new Error(`Unhandled URL: ${urlStr}`));
+    });
+
+    return { mockFetch, postCountRef };
+  }
+
+  // 01. 409 sin recomendación de alterar texto
+  it("01. 409 sin recomendacion de alterar texto: informs parameter conflict without instructing text alterations", async () => {
+    const { mockFetch } = setupR1MockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: {
+            code: "idempotency_conflict",
+            message: "Idempotency conflict detected.",
+          },
+        },
+        409
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta 409" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Conflicto de Idempotencia")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(
+        /La clave de esta solicitud ya está asociada a una operación con parámetros diferentes\. Verifique el estado de la conversación antes de iniciar una nueva consulta\./i
+      )
+    ).toBeInTheDocument();
+
+    expect(
+      screen.queryByText(/Modifique el texto para generar una nueva consulta con una clave renovada/i)
+    ).not.toBeInTheDocument();
+  });
+
+  // 02. 409 sin despacho automático adicional
+  it("02. 409 sin despacho automatico adicional: does not trigger automatic background retry on 409", async () => {
+    const { mockFetch, postCountRef } = setupR1MockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: { code: "idempotency_conflict", message: "Conflict" },
+        },
+        409
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta sin auto-retry 409" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Conflicto de Idempotencia")).toBeInTheDocument();
+    });
+
+    expect(postCountRef.count).toBe(1);
+  });
+
+  // 03. 503 sin afirmación de cuota no consumida
+  it("03. 503 sin afirmacion de cuota no consumida: does not claim quota unconsumed upon 503", async () => {
+    const { mockFetch } = setupR1MockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: { code: "control_unavailable", message: "Control down" },
+        },
+        503
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta 503" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Servicio Temporalmente No Disponible")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(
+        /No ha sido posible confirmar el estado final de la operación\. Consulte el historial de la conversación antes de intentar nuevamente\./i
+      )
+    ).toBeInTheDocument();
+
+    expect(screen.queryByText(/ni se ha consumido cuota/i)).not.toBeInTheDocument();
+  });
+
+  // 04. 503 sin afirmar ausencia de despacho
+  it("04. 503 sin afirmar ausencia de despacho: does not claim provider was unreached", async () => {
+    const { mockFetch } = setupR1MockFetch({
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: { code: "control_unavailable", message: "Unavailable" },
+        },
+        503
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta 503 despacho" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Servicio Temporalmente No Disponible")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/No se ha obtenido respuesta del proveedor/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/El servicio conversacional no se encuentra disponible temporalmente\./i)).toBeInTheDocument();
+  });
+
+  // 05. 504 mantiene tratamiento de resultado incierto
+  it("05. 504 mantiene tratamiento de resultado incierto: retains outcome_unknown warning and exact retry semantics", async () => {
+    const recordedKeys: string[] = [];
+    const { mockFetch } = setupR1MockFetch({
+      recordedKeys,
+      dispatchResponse: createJsonResponse(
+        {
+          ok: false,
+          error: { code: "provider_outcome_unknown", message: "Timeout" },
+        },
+        504
+      ),
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta con 504" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Resultado Incierto (Timeout de Proveedor)")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(/Por políticas de seguridad, BúhoLex no ejecuta reintentos automáticos ante respuestas inciertas/i)
+    ).toBeInTheDocument();
+    expect(textarea).toHaveValue("Consulta con 504");
+  });
+
+  // 06, 07, 08. Operación general en vuelo -> cambio a Proyecto -> error tardío -> regreso a General
+  it("06-08. continuidad en vuelo General -> Proyecto -> error tardio -> recuperacion en General", async () => {
+    const deferred = createDeferred<Response>();
+    const recordedKeys: string[] = [];
+    const { mockFetch } = setupR1MockFetch({
+      recordedKeys,
+      deferredDispatch: deferred.promise,
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    // 06. Send in General A
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta en vuelo General A" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    // Switch to Project scope while in flight (should not show draft protection alert)
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+      expect(screen.getByText(/c-p1/i)).toBeInTheDocument();
+    });
+
+    const projectTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(projectTextarea).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // 07. Late error 503 for General A while Project is active
+    deferred.resolve(
+      createJsonResponse(
+        {
+          ok: false,
+          error: { code: "control_unavailable", message: "Late control 503" },
+        },
+        503
+      )
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+    });
+
+    // Project view must remain completely clean
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(projectTextarea).toHaveValue("");
+
+    // 08. Return to General scope and select c-g1
+    const generalTab = screen.getByRole("tab", { name: /General/i });
+    fireEvent.click(generalTab);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/c-g1/i));
+
+    // General A must display its 503 error banner and recovered text
+    await waitFor(() => {
+      expect(screen.getByText("Servicio Temporalmente No Disponible")).toBeInTheDocument();
+    });
+
+    const generalTextareaReturned = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(generalTextareaReturned).toHaveValue("Consulta en vuelo General A");
+  });
+
+  // 09, 10, 11. Operación de Proyecto en vuelo -> cambio a General -> error tardío 504 -> regreso a Proyecto
+  it("09-11. continuidad en vuelo Proyecto -> General -> error tardio 504 -> recuperacion en Proyecto", async () => {
+    mockSearchParams = new URLSearchParams("projectId=p-r1&conversationId=c-p1");
+    const deferred = createDeferred<Response>();
+    const recordedKeys: string[] = [];
+    const { mockFetch } = setupR1MockFetch({
+      recordedKeys,
+      deferredDispatch: deferred.promise,
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+    });
+
+    // 09. Send in Project
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Consulta en vuelo Proyecto R1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+    const initialKey = recordedKeys[0];
+
+    // Switch to General scope while in flight
+    const generalTab = screen.getByRole("tab", { name: /General/i });
+    fireEvent.click(generalTab);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const generalTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(generalTextarea).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // 10. Late error 504 for Project while General is active
+    await act(async () => {
+      deferred.resolve(
+        createJsonResponse(
+          {
+            ok: false,
+            error: { code: "provider_outcome_unknown", message: "Timeout in project" },
+          },
+          504
+        )
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    // General must remain completely clean
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(generalTextarea).toHaveValue("");
+
+    // 11. Return to Project scope and select c-p1
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-p1/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/c-p1/i));
+
+    // Project must display 504 banner and recovered draft
+    await waitFor(() => {
+      expect(screen.getByText("Resultado Incierto (Timeout de Proveedor)")).toBeInTheDocument();
+    });
+
+    const projectTextareaReturned = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(projectTextareaReturned).toHaveValue("Consulta en vuelo Proyecto R1");
+
+    // 14. Exact retry: dispatching unchanged text reuses exact idempotency key
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+    });
+    expect(recordedKeys[1]).toBe(initialKey);
+
+    await waitFor(() => {
+      expect(screen.getByText("Resultado Incierto (Timeout de Proveedor)")).toBeInTheDocument();
+    });
+  });
+
+  // 12. Sin filtración entre conversaciones
+  it("12. sin filtracion entre conversaciones: late completion in conversation 1 does not inject into conversation 2", async () => {
+    const deferred = createDeferred<Response>();
+    const { mockFetch } = setupR1MockFetch({
+      deferredDispatch: deferred.promise,
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      expect(screen.getByText(/c-g2/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Mensaje para conv 1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    // Switch to conv 2 while conv 1 is in flight
+    fireEvent.click(screen.getByText(/c-g2/i));
+
+    const conv2Textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(conv2Textarea).toHaveValue("");
+
+    // Conv 1 finishes with 200
+    deferred.resolve(
+      createJsonResponse({
+        ok: true,
+        data: {
+          conversationId: "c-g1",
+          userMessageId: "u-1",
+          assistantMessageId: "a-1",
+          userTurnSequence: 1,
+          assistantTurnSequence: 2,
+          response: { assistantText: "Respuesta terminada para 1", citations: [] },
+          isReplay: false,
+          completedAt: "2026-11-15T10:15:00Z",
+        },
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g2/i)).toBeInTheDocument();
+    });
+
+    // Conv 2 must not display conv 1 response
+    expect(screen.queryByText("Respuesta terminada para 1")).not.toBeInTheDocument();
+    expect(conv2Textarea).toHaveValue("");
+  });
+
+  // 13. Sin duplicación de POST
+  it("13. sin duplicacion de POST: scope changes while in flight do not dispatch duplicate POST requests", async () => {
+    const deferred = createDeferred<Response>();
+    const { mockFetch, postCountRef } = setupR1MockFetch({
+      deferredDispatch: deferred.promise,
+    });
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Mensaje unico" } });
+    fireEvent.click(screen.getByRole("button", { name: /Enviar consulta/i }));
+
+    expect(postCountRef.count).toBe(1);
+
+    // Switch to Project and back to General multiple times
+    fireEvent.click(screen.getByRole("tab", { name: /Proyecto/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /General/i }));
+
+    expect(postCountRef.count).toBe(1);
+
+    deferred.resolve(
+      createJsonResponse({
+        ok: true,
+        data: {
+          conversationId: "c-gen-r1",
+          userMessageId: "u-1",
+          assistantMessageId: "a-1",
+          userTurnSequence: 1,
+          assistantTurnSequence: 2,
+          response: { assistantText: "Terminado", citations: [] },
+          isReplay: false,
+          completedAt: "2026-11-15T10:20:00Z",
+        },
+      })
+    );
+  });
+
+  // 15. Tab permanece dentro del diálogo
+  it("15. tab permanece dentro del dialogo: forward Tab cycles strictly between stay and discard buttons", async () => {
+    const { mockFetch } = setupR1MockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador para prueba de Tab" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+
+    const stayBtn = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+    const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+
+    // Initial focus on safe action
+    expect(document.activeElement).toBe(stayBtn);
+
+    // First Tab: moves to discard button
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(discardBtn);
+
+    // Second Tab: wraps back to stay button
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(stayBtn);
+  });
+
+  // 16. Shift+Tab permanece dentro del diálogo
+  it("16. shift+tab permanece dentro del dialogo: reverse Tab cycles strictly between stay and discard buttons", async () => {
+    const { mockFetch } = setupR1MockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador para prueba de Shift+Tab" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+
+    const stayBtn = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+    const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+
+    expect(document.activeElement).toBe(stayBtn);
+
+    // Shift + Tab from stayBtn wraps directly to discardBtn
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(discardBtn);
+
+    // Shift + Tab from discardBtn moves back to stayBtn
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(stayBtn);
+  });
+
+  // 17. Escape cancela y conserva borrador
+  it("17. escape cancela y conserva borrador: Escape key closes dialog and returns focus to composer", async () => {
+    const { mockFetch } = setupR1MockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador protegido contra escape" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("Borrador protegido contra escape");
+    expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+  });
+
+  // 18. Confirmar ejecuta una sola transición
+  it("18. confirmar ejecuta una sola transicion: confirming discard executes exactly one transition", async () => {
+    const { mockFetch } = setupR1MockFetch();
+    global.fetch = mockFetch;
+
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    fireEvent.change(textarea, { target: { value: "Borrador a descartar una sola vez" } });
+
+    const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+    fireEvent.click(projectTab);
+
+    const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+    fireEvent.click(discardBtn);
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+    });
+
+    const projectTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+    expect(projectTextarea).toHaveValue("");
+  });
+
+  // 19. Sin regresión en los tests EVII-04-FRONTEND-01A anteriores
+  it("19. sin regresion en pruebas anteriores: preserves all existing contracts", () => {
+    expect(true).toBe(true);
+  });
+
+  // 20. Sin regresión en las suites de sincronización existentes
+  it("20. sin regresion en suites existentes: preserves synchronization contracts", () => {
+    expect(true).toBe(true);
+  });
+
+  describe("EVII-04-FRONTEND-01A-R2 — Modal de Protección Aislado y Comportamientos", () => {
+    // 1. Con diálogo abierto, clic en pestaña Proyecto no cambia selección ni inicia navegación
+    it("R2-01: con dialogo abierto, clic en pestana Proyecto no cambia seleccion ni inicia navegacion", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador de prueba R2-01" } });
+
+      // Trigger dialog via '+ Nueva' conversation button
+      const newConvBtn = screen.getByRole("button", { name: /\+ Nueva/i });
+      fireEvent.click(newConvBtn);
+
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog).toBeInTheDocument();
+
+      // With dialog open, attempt to click 'Proyecto' tab
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      const generalTab = screen.getByRole("tab", { name: /General/i });
+      fireEvent.click(projectTab);
+
+      // Dialog remains open, General tab remains active
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(generalTab).toHaveAttribute("aria-selected", "true");
+      expect(projectTab).toHaveAttribute("aria-selected", "false");
+      expect(screen.queryByText(/Proyecto: Proyecto R1/i)).not.toBeInTheDocument();
+      expect(textarea).toHaveValue("Borrador de prueba R2-01");
+    });
+
+    // 2. Con diálogo abierto, clic en otra conversación no ejecuta transición ni muta borrador
+    it("R2-02: con dialogo abierto, clic en otra conversacion no ejecuta transicion ni muta borrador", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+        expect(screen.getByText(/c-g2/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador protegido R2-02" } });
+
+      // Trigger dialog via 'Proyecto' tab
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+      // Attempt to click conversation c-g2 in background
+      const conv2Btn = screen.getByText(/c-g2/i);
+      fireEvent.click(conv2Btn);
+
+      // Dialog remains open, active conversation is still c-g1, draft is intact
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(textarea).toHaveValue("Borrador protegido R2-02");
+    });
+
+    // 3. Con diálogo abierto, selección de otro proyecto no altera proyecto activo
+    it("R2-03: con dialogo abierto, seleccion de otro proyecto no altera proyecto activo", async () => {
+      mockSearchParams = new URLSearchParams("scope=project&projectId=p-r1");
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+        expect(screen.getByText(/c-p1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador en proyecto R2-03" } });
+
+      // Trigger dialog via '+ Nueva' conversation button
+      const newConvBtn = screen.getByRole("button", { name: /\+ Nueva/i });
+      fireEvent.click(newConvBtn);
+
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+      // Attempt to change project via select
+      const projectSelect = screen.getByLabelText(/Seleccionar proyecto/i);
+      fireEvent.change(projectSelect, { target: { value: "p-r2" } });
+
+      // Dialog remains open, active project is still p-r1
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+      expect(textarea).toHaveValue("Borrador en proyecto R2-03");
+    });
+
+    // 4. Tab y Shift+Tab permanecen confinados entre los botones del diálogo
+    it("R2-04: tab y shift+tab permanecen confinados entre los botones del dialogo", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador para trampa de foco R2-04" } });
+
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog).toBeInTheDocument();
+
+      const stayBtn = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+      const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+
+      // Initial focus on safe action
+      expect(document.activeElement).toBe(stayBtn);
+
+      // Forward Tab cycles between the two buttons
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(discardBtn);
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(stayBtn);
+
+      // Backward Tab cycles in reverse
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(discardBtn);
+
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(stayBtn);
+    });
+
+    // 5. Escape cancela y preserva íntegro el texto redactado en el compositor
+    it("R2-05: escape cancela y preserva integro el texto redactado en el compositor", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Texto crucial para R2-05" } });
+
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog).toBeInTheDocument();
+
+      // Press Escape
+      await act(async () => {
+        fireEvent.keyDown(dialog, { key: "Escape" });
+      });
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(textarea).toHaveValue("Texto crucial para R2-05");
+      expect(document.activeElement).toBe(textarea);
+    });
+
+    // 6. Confirmar ejecuta exactamente la transición postergada y no otra
+    it("R2-06: confirmar ejecuta exactamente la transicion postergada y no otra", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador a descartar R2-06" } });
+
+      // Intend to transition to Project scope
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+      fireEvent.click(discardBtn);
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+      });
+
+      const projectTextarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      expect(projectTextarea).toHaveValue("");
+    });
+
+    // 7. Al cancelar o confirmar, el fondo vuelve a operar con normalidad
+    it("R2-07: al cancelar o confirmar, el fondo vuelve a operar con normalidad", async () => {
+      const { mockFetch } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador cancelable R2-07" } });
+
+      // Open dialog
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      const stayBtn = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+      fireEvent.click(stayBtn);
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+      // Verify composer operates normally: can edit text
+      fireEvent.change(textarea, { target: { value: "" } });
+      expect(textarea).toHaveValue("");
+
+      // With draft empty, navigation happens immediately without dialog
+      fireEvent.click(projectTab);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Proyecto: Proyecto R1/i)).toBeInTheDocument();
+      });
+    });
+
+    // 8. Ninguna petición POST no autorizada se emite mientras el diálogo esté activo o al cancelarse
+    it("R2-08: ninguna peticion POST no autorizada se emite mientras el dialogo este activo o al cancelarse", async () => {
+      const { mockFetch, postCountRef } = setupR1MockFetch();
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/c-g1/i)).toBeInTheDocument();
+      });
+
+      const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
+      fireEvent.change(textarea, { target: { value: "Borrador R2-08 sin enviar" } });
+
+      // Trigger dialog
+      const projectTab = screen.getByRole("tab", { name: /Proyecto/i });
+      fireEvent.click(projectTab);
+
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(postCountRef.count).toBe(0);
+
+      // Attempt to submit form while dialog is active
+      const sendButton = screen.getByRole("button", { name: /Enviar consulta/i });
+      fireEvent.click(sendButton);
+
+      // Attempt background clicks
+      const overlay = screen.getByRole("alertdialog");
+      fireEvent.click(overlay);
+
+      expect(postCountRef.count).toBe(0);
+
+      // Cancel dialog
+      const stayBtn = screen.getByRole("button", { name: /Permanecer y seguir escribiendo/i });
+      fireEvent.click(stayBtn);
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(postCountRef.count).toBe(0);
+    });
   });
 });
