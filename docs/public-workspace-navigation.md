@@ -4,7 +4,7 @@ Los menús de navegación son contratos independientes definidos en `data/naviga
 
 ---
 
-## 1. Contratos Implementados al `HEAD 5763c5a`
+## 1. Contratos de Navegación Vigentes
 
 ### 1.1 `publicNavigation` (`PublicHeader`)
 Se muestra en las rutas públicas institucionales (`/` vía home comercial, `/servicios`, `/nosotros`, `/consulta-profesional`, `/jurisprudencia`, `/asistente`, `/contacto`, `/explorar`, páginas legales y Libro de Reclamaciones).
@@ -15,18 +15,16 @@ Se muestra en las rutas públicas institucionales (`/` vía home comercial, `/se
 Se muestra en `/iniciar-sesion`. Incluye el retorno a información pública (`/`) sin mezclar el directorio público ni la navegación privada.
 
 ### 1.3 `workspaceNavigation` (`WorkspaceHeader` y `WorkspaceNavigation` en `/app`)
-Pertenece exclusivamente al layout del **Espacio Virtual Inteligente (`/app`)**, bajo la convención de enrutamiento canónico `trailingSlash: false`:
-En la navegación privada existen diez rutas funcionales principales (`visible` o `reserved`):
-1. `Inicio` (`/app`)
-2. `Asistente` (`/app/asistente`)
-3. `Proyectos` (`/app/proyectos`)
-4. `Jurisprudencia asistida` (`/app/jurisprudencia`)
-5. `Documentos` (`/app/documentos`)
-6. `Automatizaciones` (`/app/automatizaciones`)
-7. `Biblioteca` (`/app/biblioteca`)
-8. `Productos` (`/app/productos`)
-9. `Servicios` (`/app/servicios`)
-10. `Cuenta` (`/app/cuenta`)
+Pertenece exclusivamente al layout del **Espacio Virtual Inteligente (`/app`)**, bajo la convención canónica `trailingSlash: false`.
+Consolidado formalmente en cinco ejes principales mediante **EVII-04-FRONTEND-01D**:
+
+1. `Inicio` (`/app`): Dashboard privado y contextual del usuario (`visibility: "visible"`).
+2. `MisharuDeep` (`/app/asistente`): Interfaz visible del asistente jurídico cognitivo de BúhoLex (`visibility: "visible"`).
+3. `Proyectos` (`/app/proyectos`): Unidad persistente de gestión de trabajo jurídico (`visibility: "visible"`).
+4. `Automatizaciones` (`/app/automatizaciones`): Capacidad futura de flujos jurídicos automatizados (`visibility: "reserved"`).
+5. `Cuenta` (`/app/cuenta`): Preferencias, privacidad y seguridad de la cuenta (`visibility: "reserved"`).
+
+*(Búsqueda global y Notificaciones permanecen visibles en la cabecera como controles deshabilitados, sin funcionalidad operativa actualmente).*
 
 ### 1.4 `adminNavigation` (`AdminShell` en `/admin`)
 Pertenece exclusivamente al backoffice interno de operadores (`/admin`), filtrado dinámicamente según capacidades autorizadas en PostgreSQL (`resolveAuthorizedNavigation`):
@@ -34,31 +32,33 @@ Pertenece exclusivamente al backoffice interno de operadores (`/admin`), filtrad
 
 ---
 
-## 2. Dirección Funcional Preliminar Aprobada para la Navegación Privada (`/app`)
+## 2. Consolidación de Navegación Privada (`/app`) — EVII-04-FRONTEND-01D
+
+### 2.1 Estado de Implementación
+La navegación privada del Espacio Virtual Inteligente (`/app`) se encuentra implementada en código consolidada en cinco ejes funcionales canónicos.
 
 > [!NOTE]
-> **Estado: DIRECCIÓN FUNCIONAL PRELIMINAR APROBADA (PENDIENTE DE IMPLEMENTACIÓN EN CÓDIGO).**
-> Esta reestructuración consolida el rol de **Hermes** como Sistema Operativo Cognitivo del Espacio Virtual Inteligente y se ejecutará dentro de las fases que defina el futuro Plan Maestro.
+> **Alcance:** El Plan Maestro EVII se encuentra en desarrollo local progresivo y riguroso. La presente consolidación no declara el Plan Maestro íntegramente implementado.
 
-### 2.1 Evolución Propuesta del Menú Principal de `/app`
-La dirección funcional preliminar propone simplificar los diez ítems actuales hacia cinco ejes principales:
+### 2.2 Capacidades Actualmente Funcionales
+- **Inicio (`/app`)**: Acceso al espacio de trabajo privado protegido por sesión.
+- **MisharuDeep (`/app/asistente`)**: Interfaz del asistente jurídico cognitivo de BúhoLex, con gestión de conversaciones generales y vinculadas a proyectos, archivado, paginación histórica y protección de borradores. Las funcionalidades conversacionales se encuentran verificadas localmente mediante pruebas y proveedor simulado; la integración con un proveedor LLM real para staging y producción permanece pendiente.
+- **Proyectos (`/app/proyectos`)**: Creación, listado y administración de proyectos de trabajo con aislamiento estricto de contexto.
 
-1. **Inicio**
-2. **Hermes**
-3. **Proyectos**
-4. **Automatizaciones**
-5. **Cuenta**
+### 2.3 Capacidades Reservadas (`visibility: "reserved"`)
+- **Automatizaciones (`/app/automatizaciones`)**: Ruta privada protegida con placeholder declarativo sin funcionalidad simulada; señalizada visualmente mediante la insignia `Próximamente`.
+- **Cuenta (`/app/cuenta`)**: Ruta privada protegida con placeholder declarativo sin datos ficticios; señalizada visualmente mediante la insignia `Próximamente`.
 
-*(Búsqueda global y Notificaciones podrán mantenerse en la cabecera del Espacio Virtual Inteligente).*
+### 2.4 Rutas Secundarias Conservadas
+Las rutas secundarias preexistentes se conservan íntegramente en el repositorio sin alteración de contratos, archivos, permisos ni rutas:
+- `/app/jurisprudencia`: Módulo asistido en preparación (`WorkspacePlaceholder`).
+- `/app/documentos`: Módulo de documentos privados en preparación (`WorkspacePlaceholder`).
+- `/app/biblioteca`: Módulo de colecciones en preparación (`WorkspacePlaceholder`).
+- `/app/herramientas`: Módulo de herramientas profesionales en preparación (`WorkspacePlaceholder`).
+- `/app/productos`: Redirección interna segura a `/app/herramientas`.
+- `/app/servicios`: Redirección segura a catálogo público `/servicios`.
 
-### 2.2 Interpretación Funcional por Sección
-- **Inicio**: dashboard útil y contextual de la actividad del usuario.
-- **Asistente → evoluciona a Hermes**: núcleo cognitivo e interfaz principal de interacción y orquestación.
-- **Proyectos**: unidad persistente de trabajo (`Proyecto → memoria/contexto → conversaciones → documentos → resultados → automatizaciones futuras`).
-- **Jurisprudencia asistida**: pasa a ser una capacidad integrada de Hermes, sin obligación de permanecer como ítem de navegación principal separado.
-- **Documentos**: preferentemente integrados dentro de proyectos y conversaciones con Hermes.
-- **Automatizaciones**: se mantiene como capacidad diferenciada y visible en la navegación principal.
-- **Biblioteca**: pasa a operar preferentemente como fuente interna/RAG de Hermes.
-- **Productos**: no requiere permanecer en la navegación privada principal.
-- **Servicios**: no requiere permanecer en la navegación privada principal; Hermes podrá derivar contextualmente a servicios profesionales cuando corresponda.
-- **Cuenta**: concentrará perfil, plan, créditos, consumo, facturación, métodos de pago, seguridad, privacidad, preferencias y conexiones.
+### 2.5 Identidad y Límites Arquitecturales
+- **BúhoLex**: Plataforma jurídica integral.
+- **Hermes**: Sistema operativo cognitivo, orquestación, contratos y servicios de infraestructura interna backend (nombres, endpoints y servicios preservados sin renombrar).
+- **MisharuDeep**: Identidad pública y visible del agente jurídico interactivo para el usuario.

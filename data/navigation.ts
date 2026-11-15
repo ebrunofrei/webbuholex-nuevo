@@ -18,15 +18,18 @@ export const authNavigation: readonly NavigationItem[] = [
 ] as const;
 
 export const workspaceNavigation: readonly NavigationItem[] = [
-  { id: "workspace-home", label: "Inicio", href: "/app/", accessLevel: "authenticated", visibility: "visible", icon: "home", activeMatch: "exact" },
-  { id: "workspace-assistant", label: "MisharuDeep", href: "/app/asistente/", accessLevel: "authenticated", visibility: "visible", icon: "assistant", activeMatch: "prefix" },
-  { id: "workspace-projects", label: "Proyectos", href: "/app/proyectos/", accessLevel: "authenticated", visibility: "visible", icon: "projects", activeMatch: "prefix" },
-  { id: "workspace-jurisprudence", label: "Jurisprudencia asistida", href: "/app/jurisprudencia/", accessLevel: "premium", visibility: "reserved", icon: "jurisprudence", activeMatch: "prefix" },
-  { id: "workspace-documents", label: "Documentos", href: "/app/documentos/", accessLevel: "authenticated", visibility: "reserved", icon: "documents", activeMatch: "prefix" },
-  { id: "workspace-automation", label: "Automatizaciones", href: "/app/automatizaciones/", accessLevel: "premium", visibility: "reserved", icon: "automation", activeMatch: "prefix" },
-  { id: "workspace-library", label: "Biblioteca", href: "/app/biblioteca/", accessLevel: "authenticated", visibility: "reserved", icon: "library", activeMatch: "prefix" },
-  { id: "workspace-tools", label: "Herramientas", href: "/app/herramientas/", accessLevel: "authenticated", visibility: "reserved", icon: "tools", activeMatch: "prefix" },
-  { id: "workspace-account", label: "Cuenta", href: "/app/cuenta/", accessLevel: "authenticated", visibility: "reserved", icon: "account", activeMatch: "prefix" },
+  { id: "workspace-home", label: "Inicio", href: "/app", accessLevel: "authenticated", visibility: "visible", icon: "home", activeMatch: "exact" },
+  { id: "workspace-assistant", label: "MisharuDeep", href: "/app/asistente", accessLevel: "authenticated", visibility: "visible", icon: "assistant", activeMatch: "prefix" },
+  { id: "workspace-projects", label: "Proyectos", href: "/app/proyectos", accessLevel: "authenticated", visibility: "visible", icon: "projects", activeMatch: "prefix" },
+  { id: "workspace-automation", label: "Automatizaciones", href: "/app/automatizaciones", accessLevel: "premium", visibility: "reserved", icon: "automation", activeMatch: "prefix" },
+  { id: "workspace-account", label: "Cuenta", href: "/app/cuenta", accessLevel: "authenticated", visibility: "reserved", icon: "account", activeMatch: "prefix" },
+] as const;
+
+export const workspaceSecondaryRoutes: readonly NavigationItem[] = [
+  { id: "workspace-jurisprudence", label: "Jurisprudencia asistida", href: "/app/jurisprudencia", accessLevel: "premium", visibility: "reserved", icon: "jurisprudence", activeMatch: "prefix" },
+  { id: "workspace-documents", label: "Documentos", href: "/app/documentos", accessLevel: "authenticated", visibility: "reserved", icon: "documents", activeMatch: "prefix" },
+  { id: "workspace-library", label: "Biblioteca", href: "/app/biblioteca", accessLevel: "authenticated", visibility: "reserved", icon: "library", activeMatch: "prefix" },
+  { id: "workspace-tools", label: "Herramientas", href: "/app/herramientas", accessLevel: "authenticated", visibility: "reserved", icon: "tools", activeMatch: "prefix" },
 ] as const;
 
 export const adminNavigation: readonly NavigationItem[] = [
