@@ -1,11 +1,22 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { createWorkspaceConversationHandler } from "@/lib/workspace/workspace-conversation-http-handler";
+import {
+  createWorkspaceConversationDetailHandler,
+  createWorkspaceConversationsCollectionHandler,
+} from "@/lib/workspace/workspace-conversation-management-http-handler";
 import type { WorkspaceSession } from "@/types/auth";
 import type {
   WorkspaceConversationRuntime,
   WorkspaceConversationOrchestratorPort,
+  WorkspaceConversationManagementRuntime,
 } from "@/lib/workspace/workspace-conversation-runtime";
+import type {
+  WorkspaceConversationManagementService,
+} from "@/lib/workspace/workspace-conversation-management-service";
+import type {
+  WorkspaceConversationScopeContract,
+} from "@/database/schema/workspace-private";
 import { SimulatedWorkspaceConversationProvider } from "@/lib/workspace/simulated-workspace-conversation-provider";
 import type {
   WorkspaceConversationOrchestratorResult,
@@ -879,6 +890,645 @@ describe("EVII-01B.3F — Exposición Autenticada del Motor Conversacional Herme
       expect(runtime.simulatedProvider).toBeInstanceOf(
         SimulatedWorkspaceConversationProvider
       );
+    });
+  });
+
+  // =========================================================================
+  // V-B. EVII-04-FRONTEND-01B-T1 — PRUEBAS NEGATIVAS DE AISLAMIENTO MULTI-SUJETO (T1-04 A T1-08)
+  // =========================================================================
+  describe("V-B. EVII-04-FRONTEND-01B-T1 — Pruebas Negativas de Aislamiento Multi-Sujeto (T1-04 a T1-08)", () => {
+    const SUBJECT_A_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const SUBJECT_B_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const PROJECT_A_ID = "11111111-1111-4111-8111-111111111111";
+    const CONVERSATION_A_ID = "22222222-2222-4222-8222-222222222222";
+    const CONVERSATION_B_ID = "33333333-3333-4333-8333-333333333333";
+
+    const sessionSubjectA = createAuthenticatedSession("auth0", "auth0|subject_a_isolated");
+    const sessionSubjectB = createAuthenticatedSession("auth0", "auth0|subject_b_isolated");
+
+    function createMultiSubjectRepository(): HermesSubjectRepository {
+      return {
+        async resolveOrCreateSubject(
+          identity: HermesSubjectIdentityInput
+        ): Promise<HermesSubjectResolutionResult> {
+          if (identity.providerSubjectId === "auth0|subject_a_isolated") {
+            return { kind: "resolved", subjectId: SUBJECT_A_ID };
+          }
+          if (identity.providerSubjectId === "auth0|subject_b_isolated") {
+            return { kind: "resolved", subjectId: SUBJECT_B_ID };
+          }
+          return { kind: "resolved", subjectId: "00000000-0000-4000-8000-000000000000" };
+        },
+      };
+    }
+
+    interface SimulatedProject {
+      readonly id: string;
+      readonly subjectId: string;
+      readonly name: string;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+    }
+
+    interface SimulatedConversation {
+      readonly id: string;
+      readonly subjectId: string;
+      readonly projectId: string | null;
+      readonly scopeKind: "general" | "project";
+      readonly lastTurnSequence: number;
+      readonly lifecycleStatus: "active" | "archived" | "deleted";
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }
+
+    interface SimulatedMessage {
+      readonly id: string;
+      readonly conversationId: string;
+      readonly subjectId: string;
+      readonly messageRole: "user" | "assistant";
+      readonly content: string;
+      readonly turnSequence: number;
+    }
+
+    interface SimulatedIdempotencyRecord {
+      readonly subjectId: string;
+      readonly idempotencyKey: string;
+      readonly operationId: string;
+      readonly conversationId: string;
+      readonly response: WorkspaceAssistantResponseContent;
+    }
+
+    class InMemoryWorkspaceStore {
+      readonly projects: SimulatedProject[] = [];
+      readonly conversations: SimulatedConversation[] = [];
+      readonly messages: SimulatedMessage[] = [];
+      readonly idempotencyRecords: SimulatedIdempotencyRecord[] = [];
+      providerCallCount = 0;
+      quotaConsumptionCount = 0;
+
+      findConversation(conversationId: string): SimulatedConversation | undefined {
+        return this.conversations.find((c) => c.id === conversationId);
+      }
+
+      findProject(projectId: string): SimulatedProject | undefined {
+        return this.projects.find((p) => p.id === projectId);
+      }
+    }
+
+    function createStoreBackedManagementService(
+      store: InMemoryWorkspaceStore
+    ): WorkspaceConversationManagementService {
+      return {
+        async getConversation(subjectId, conversationId) {
+          const conv = store.findConversation(conversationId);
+          // Evaluación real de autorización basada en el modelo de dominio
+          if (!conv || conv.lifecycleStatus !== "active" || conv.subjectId !== subjectId) {
+            return { kind: "conversation_not_found" };
+          }
+          if (conv.scopeKind === "project" && conv.projectId !== null) {
+            const proj = store.findProject(conv.projectId);
+            if (!proj || proj.lifecycleStatus !== "active" || proj.subjectId !== subjectId) {
+              return { kind: "conversation_not_found" };
+            }
+            return {
+              kind: "success",
+              conversation: {
+                id: conv.id,
+                projectId: conv.projectId,
+                scopeKind: "project",
+                lastTurnSequence: conv.lastTurnSequence,
+                lifecycleStatus: conv.lifecycleStatus,
+                createdAt: conv.createdAt,
+                updatedAt: conv.updatedAt,
+              },
+            };
+          }
+          return {
+            kind: "success",
+            conversation: {
+              id: conv.id,
+              projectId: null,
+              scopeKind: "general",
+              lastTurnSequence: conv.lastTurnSequence,
+              lifecycleStatus: conv.lifecycleStatus,
+              createdAt: conv.createdAt,
+              updatedAt: conv.updatedAt,
+            },
+          };
+        },
+
+        async createConversation(subjectId, scope: WorkspaceConversationScopeContract | string) {
+          const parsedScope =
+            typeof scope === "string"
+              ? { scopeKind: "project" as const, projectId: scope }
+              : scope;
+
+          if (parsedScope.scopeKind === "project") {
+            const project = store.findProject(parsedScope.projectId);
+            // Comprobación real de propiedad sobre el proyecto antes de crear conversación
+            if (!project || project.lifecycleStatus !== "active" || project.subjectId !== subjectId) {
+              return { kind: "project_not_found" };
+            }
+            const newConv: SimulatedConversation = {
+              id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              subjectId,
+              projectId: parsedScope.projectId,
+              scopeKind: "project",
+              lastTurnSequence: 0,
+              lifecycleStatus: "active",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+            store.conversations.push(newConv);
+            return {
+              kind: "success",
+              conversation: {
+                id: newConv.id,
+                projectId: newConv.projectId!,
+                scopeKind: "project",
+                lastTurnSequence: newConv.lastTurnSequence,
+                lifecycleStatus: newConv.lifecycleStatus,
+                createdAt: newConv.createdAt,
+                updatedAt: newConv.updatedAt,
+              },
+            };
+          }
+
+          const newConv: SimulatedConversation = {
+            id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            subjectId,
+            projectId: null,
+            scopeKind: "general",
+            lastTurnSequence: 0,
+            lifecycleStatus: "active",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          store.conversations.push(newConv);
+          return {
+            kind: "success",
+            conversation: {
+              id: newConv.id,
+              projectId: null,
+              scopeKind: "general",
+              lastTurnSequence: newConv.lastTurnSequence,
+              lifecycleStatus: newConv.lifecycleStatus,
+              createdAt: newConv.createdAt,
+              updatedAt: newConv.updatedAt,
+            },
+          };
+        },
+
+        async listConversations() {
+          return { kind: "success", items: [], nextCursor: null, hasMore: false };
+        },
+        async listMessages() {
+          return { kind: "conversation_not_found" };
+        },
+        async archiveConversation() {
+          return { kind: "conversation_not_found" };
+        },
+        async requestConversationDeletion() {
+          return { kind: "conversation_not_found" };
+        },
+      };
+    }
+
+    function createStoreBackedOrchestrator(
+      store: InMemoryWorkspaceStore
+    ): WorkspaceConversationOrchestratorPort {
+      return {
+        async processConversationMessage(subjectId, rawInput) {
+          const input = rawInput as { conversationId: string; messageText: string; idempotencyKey: string };
+
+          // 1. Evaluación de idempotencia particionada por (subjectId, idempotencyKey)
+          const existingRecord = store.idempotencyRecords.find(
+            (rec) => rec.subjectId === subjectId && rec.idempotencyKey === input.idempotencyKey
+          );
+          if (existingRecord) {
+            if (existingRecord.conversationId !== input.conversationId) {
+              return {
+                kind: "idempotency_conflict",
+                existingOperationId: existingRecord.operationId,
+                reason: "idempotency_key_conversation_mismatch",
+              };
+            }
+            return {
+              kind: "completed_success",
+              operationId: existingRecord.operationId,
+              conversationId: existingRecord.conversationId,
+              subjectId: existingRecord.subjectId,
+              userMessageId: `msg-replay-user-${existingRecord.subjectId}`,
+              assistantMessageId: `msg-replay-asst-${existingRecord.subjectId}`,
+              userTurnSequence: 1,
+              assistantTurnSequence: 2,
+              response: existingRecord.response,
+              quotaStatus: "committed",
+              isReplay: true,
+              completedAt: new Date("2026-11-15T12:00:00Z"),
+            };
+          }
+
+          // 2. Comprobación sustantiva de propiedad sobre la conversación
+          const conv = store.findConversation(input.conversationId);
+          if (!conv || conv.lifecycleStatus !== "active" || conv.subjectId !== subjectId) {
+            // Rechazo en frontera: sin despacho a LLM ni consumo de cuota ni persistencia
+            return {
+              kind: "conversation_not_found",
+              conversationId: input.conversationId,
+            };
+          }
+
+          if (conv.scopeKind === "project" && conv.projectId !== null) {
+            const proj = store.findProject(conv.projectId);
+            if (!proj || proj.lifecycleStatus !== "active" || proj.subjectId !== subjectId) {
+              return {
+                kind: "conversation_not_found",
+                conversationId: input.conversationId,
+              };
+            }
+          }
+
+          // 3. Despacho cognitivo y consumo de cuota autorizados
+          store.providerCallCount++;
+          store.quotaConsumptionCount++;
+
+          // 4. Persistencia del turno en la conversación legítima
+          const userMsgId = `msg-usr-${Date.now()}`;
+          const asstMsgId = `msg-asst-${Date.now()}`;
+          store.messages.push({
+            id: userMsgId,
+            conversationId: conv.id,
+            subjectId,
+            messageRole: "user",
+            content: input.messageText,
+            turnSequence: conv.lastTurnSequence + 1,
+          });
+
+          const assistantContent: WorkspaceAssistantResponseContent = {
+            assistantText: `Orientación generada para sujeto ${subjectId} en conversación ${conv.id}`,
+            providerModel: { model: "hermes-simulated-v1", provider: "hermes-simulated" },
+            citations: [],
+          };
+
+          store.messages.push({
+            id: asstMsgId,
+            conversationId: conv.id,
+            subjectId,
+            messageRole: "assistant",
+            content: assistantContent.assistantText,
+            turnSequence: conv.lastTurnSequence + 2,
+          });
+
+          const opId = `op-${Date.now()}`;
+          store.idempotencyRecords.push({
+            subjectId,
+            idempotencyKey: input.idempotencyKey,
+            operationId: opId,
+            conversationId: conv.id,
+            response: assistantContent,
+          });
+
+          return {
+            kind: "completed_success",
+            operationId: opId,
+            conversationId: conv.id,
+            subjectId,
+            userMessageId: userMsgId,
+            assistantMessageId: asstMsgId,
+            userTurnSequence: conv.lastTurnSequence + 1,
+            assistantTurnSequence: conv.lastTurnSequence + 2,
+            response: assistantContent,
+            quotaStatus: "committed",
+            isReplay: false,
+            completedAt: new Date("2026-11-15T12:00:00Z"),
+          };
+        },
+      };
+    }
+
+    // T1-04: Sujeto A consulta conversación propia autorizada
+    it("T1-04: Sujeto A consulta conversación propia autorizada (200 OK y contenido correcto)", async () => {
+      const store = new InMemoryWorkspaceStore();
+      store.projects.push({
+        id: PROJECT_A_ID,
+        subjectId: SUBJECT_A_ID,
+        name: "Proyecto Exclusivo A",
+        lifecycleStatus: "active",
+      });
+      store.conversations.push({
+        id: CONVERSATION_A_ID,
+        subjectId: SUBJECT_A_ID,
+        projectId: PROJECT_A_ID,
+        scopeKind: "project",
+        lastTurnSequence: 2,
+        lifecycleStatus: "active",
+        createdAt: "2026-11-15T12:00:00.000Z",
+        updatedAt: "2026-11-15T12:05:00.000Z",
+      });
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => sessionSubjectA,
+        runtimeFactory: (): WorkspaceConversationManagementRuntime => ({
+          managementService: createStoreBackedManagementService(store),
+          subjectRepository: createMultiSubjectRepository(),
+        }),
+      });
+
+      const request = new Request(
+        `https://www.buholex.com/api/workspace/conversations/${CONVERSATION_A_ID}`,
+        {
+          method: "GET",
+          headers: { origin: "https://www.buholex.com" },
+        }
+      );
+
+      const response = await handler(request, {
+        params: Promise.resolve({ conversationId: CONVERSATION_A_ID }),
+      });
+
+      expect(response.status).toBe(200);
+      const json = (await response.json()) as {
+        ok: boolean;
+        data: { conversation: { id: string; projectId: string; scopeKind: string; lastTurnSequence: number } };
+      };
+      expect(json.ok).toBe(true);
+      expect(json.data.conversation.id).toBe(CONVERSATION_A_ID);
+      expect(json.data.conversation.projectId).toBe(PROJECT_A_ID);
+      expect(json.data.conversation.scopeKind).toBe("project");
+      expect(json.data.conversation.lastTurnSequence).toBe(2);
+    });
+
+    // T1-05: Sujeto B consulta conversación de A
+    it("T1-05: Sujeto B consulta conversación de A (404 conversation_not_found, sin exponer contenido de A)", async () => {
+      const store = new InMemoryWorkspaceStore();
+      store.projects.push({
+        id: PROJECT_A_ID,
+        subjectId: SUBJECT_A_ID,
+        name: "Proyecto Exclusivo A",
+        lifecycleStatus: "active",
+      });
+      store.conversations.push({
+        id: CONVERSATION_A_ID,
+        subjectId: SUBJECT_A_ID,
+        projectId: PROJECT_A_ID,
+        scopeKind: "project",
+        lastTurnSequence: 2,
+        lifecycleStatus: "active",
+        createdAt: "2026-11-15T12:00:00.000Z",
+        updatedAt: "2026-11-15T12:05:00.000Z",
+      });
+
+      const handler = createWorkspaceConversationDetailHandler({
+        getSession: async () => sessionSubjectB,
+        runtimeFactory: (): WorkspaceConversationManagementRuntime => ({
+          managementService: createStoreBackedManagementService(store),
+          subjectRepository: createMultiSubjectRepository(),
+        }),
+      });
+
+      const request = new Request(
+        `https://www.buholex.com/api/workspace/conversations/${CONVERSATION_A_ID}`,
+        {
+          method: "GET",
+          headers: { origin: "https://www.buholex.com" },
+        }
+      );
+
+      const response = await handler(request, {
+        params: Promise.resolve({ conversationId: CONVERSATION_A_ID }),
+      });
+
+      expect(response.status).toBe(404);
+      const json = (await response.json()) as {
+        ok: boolean;
+        data?: unknown;
+        error: { code: string; message: string };
+      };
+      expect(json.ok).toBe(false);
+      expect(json.error.code).toBe("conversation_not_found");
+      expect(json.data).toBeUndefined();
+
+      // Verificación de cero exposición de contenido confidencial de Sujeto A
+      const rawText = JSON.stringify(json);
+      expect(rawText).not.toContain(PROJECT_A_ID);
+      expect(rawText).not.toContain("Proyecto Exclusivo A");
+    });
+
+    // T1-06: Sujeto B intenta enviar mensaje a conversación de A
+    it("T1-06: Sujeto B intenta enviar mensaje a conversación de A (404, 0 llamadas a proveedor, 0 cuota, 0 persistencia)", async () => {
+      const store = new InMemoryWorkspaceStore();
+      store.projects.push({
+        id: PROJECT_A_ID,
+        subjectId: SUBJECT_A_ID,
+        name: "Proyecto Exclusivo A",
+        lifecycleStatus: "active",
+      });
+      store.conversations.push({
+        id: CONVERSATION_A_ID,
+        subjectId: SUBJECT_A_ID,
+        projectId: PROJECT_A_ID,
+        scopeKind: "project",
+        lastTurnSequence: 0,
+        lifecycleStatus: "active",
+        createdAt: "2026-11-15T12:00:00.000Z",
+        updatedAt: "2026-11-15T12:05:00.000Z",
+      });
+
+      const handler = createWorkspaceConversationHandler({
+        getSession: async () => sessionSubjectB,
+        runtimeFactory: (): WorkspaceConversationRuntime => ({
+          orchestrator: createStoreBackedOrchestrator(store),
+          subjectRepository: createMultiSubjectRepository(),
+          simulatedProvider: new SimulatedWorkspaceConversationProvider(),
+        }),
+      });
+
+      const request = makeJsonRequest(
+        "https://www.buholex.com/api/workspace/conversation",
+        {
+          conversationId: CONVERSATION_A_ID,
+          messageText: "Inyección maliciosa de mensaje por Sujeto B en conversación ajena",
+          idempotencyKey: "b_intrude_key_01",
+        }
+      );
+
+      const response = await handler(request);
+
+      expect(response.status).toBe(404);
+      const json = await parseResponseBody(response);
+      expect(json.ok).toBe(false);
+      expect(json.error?.code).toBe("conversation_not_found");
+
+      // Verificación estricta de cero efectos colaterales en el dominio del Sujeto A
+      expect(store.providerCallCount).toBe(0);
+      expect(store.quotaConsumptionCount).toBe(0);
+      expect(store.messages.filter((m) => m.conversationId === CONVERSATION_A_ID).length).toBe(0);
+    });
+
+    // T1-07: Sujeto A y sujeto B reutilizan la misma idempotencyKey
+    it("T1-07: Sujeto A y sujeto B reutilizan la misma idempotencyKey (partición por subjectId sin replay cruzado)", async () => {
+      const SHARED_KEY = "shared_identical_idempotency_key_42";
+      const store = new InMemoryWorkspaceStore();
+
+      // Inicializar recursos legítimos para ambos sujetos
+      store.conversations.push({
+        id: CONVERSATION_A_ID,
+        subjectId: SUBJECT_A_ID,
+        projectId: null,
+        scopeKind: "general",
+        lastTurnSequence: 0,
+        lifecycleStatus: "active",
+        createdAt: "2026-11-15T12:00:00.000Z",
+        updatedAt: "2026-11-15T12:05:00.000Z",
+      });
+      store.conversations.push({
+        id: CONVERSATION_B_ID,
+        subjectId: SUBJECT_B_ID,
+        projectId: null,
+        scopeKind: "general",
+        lastTurnSequence: 0,
+        lifecycleStatus: "active",
+        createdAt: "2026-11-15T12:00:00.000Z",
+        updatedAt: "2026-11-15T12:05:00.000Z",
+      });
+
+      const orchestrator = createStoreBackedOrchestrator(store);
+
+      const handlerSubjectA = createWorkspaceConversationHandler({
+        getSession: async () => sessionSubjectA,
+        runtimeFactory: (): WorkspaceConversationRuntime => ({
+          orchestrator,
+          subjectRepository: createMultiSubjectRepository(),
+          simulatedProvider: new SimulatedWorkspaceConversationProvider(),
+        }),
+      });
+
+      const handlerSubjectB = createWorkspaceConversationHandler({
+        getSession: async () => sessionSubjectB,
+        runtimeFactory: (): WorkspaceConversationRuntime => ({
+          orchestrator,
+          subjectRepository: createMultiSubjectRepository(),
+          simulatedProvider: new SimulatedWorkspaceConversationProvider(),
+        }),
+      });
+
+      // 1. Sujeto A envía con SHARED_KEY
+      const reqA = makeJsonRequest(
+        "https://www.buholex.com/api/workspace/conversation",
+        {
+          conversationId: CONVERSATION_A_ID,
+          messageText: "Primera consulta de Sujeto A con clave compartida",
+          idempotencyKey: SHARED_KEY,
+        }
+      );
+      const resA = await handlerSubjectA(reqA);
+      expect(resA.status).toBe(200);
+      const jsonA = await parseResponseBody(resA);
+      expect(jsonA.ok).toBe(true);
+      expect(jsonA.data?.isReplay).toBe(false);
+      expect(jsonA.data?.conversationId).toBe(CONVERSATION_A_ID);
+      expect(jsonA.data?.response.assistantText).toContain(SUBJECT_A_ID);
+
+      // 2. Sujeto B envía con la MISMA SHARED_KEY en su propia conversación
+      const reqB = makeJsonRequest(
+        "https://www.buholex.com/api/workspace/conversation",
+        {
+          conversationId: CONVERSATION_B_ID,
+          messageText: "Primera consulta independiente de Sujeto B con clave compartida",
+          idempotencyKey: SHARED_KEY,
+        }
+      );
+      const resB = await handlerSubjectB(reqB);
+      expect(resB.status).toBe(200);
+      const jsonB = await parseResponseBody(resB);
+      expect(jsonB.ok).toBe(true);
+      expect(jsonB.data?.isReplay).toBe(false); // No reproduce la respuesta de A
+      expect(jsonB.data?.conversationId).toBe(CONVERSATION_B_ID); // Su propia conversación
+      expect(jsonB.data?.response.assistantText).toContain(SUBJECT_B_ID);
+      expect(jsonB.data?.response.assistantText).not.toContain(SUBJECT_A_ID);
+
+      // 3. Reintento idéntico de Sujeto A -> replay estricto de la respuesta de A
+      const reqAReplay = makeJsonRequest(
+        "https://www.buholex.com/api/workspace/conversation",
+        {
+          conversationId: CONVERSATION_A_ID,
+          messageText: "Primera consulta de Sujeto A con clave compartida",
+          idempotencyKey: SHARED_KEY,
+        }
+      );
+      const resAReplay = await handlerSubjectA(reqAReplay);
+      expect(resAReplay.status).toBe(200);
+      const jsonAReplay = await parseResponseBody(resAReplay);
+      expect(jsonAReplay.ok).toBe(true);
+      expect(jsonAReplay.data?.isReplay).toBe(true);
+      expect(jsonAReplay.data?.conversationId).toBe(CONVERSATION_A_ID);
+      expect(jsonAReplay.data?.response.assistantText).toContain(SUBJECT_A_ID);
+
+      // 4. Reintento idéntico de Sujeto B -> replay estricto de la respuesta de B
+      const reqBReplay = makeJsonRequest(
+        "https://www.buholex.com/api/workspace/conversation",
+        {
+          conversationId: CONVERSATION_B_ID,
+          messageText: "Primera consulta independiente de Sujeto B con clave compartida",
+          idempotencyKey: SHARED_KEY,
+        }
+      );
+      const resBReplay = await handlerSubjectB(reqBReplay);
+      expect(resBReplay.status).toBe(200);
+      const jsonBReplay = await parseResponseBody(resBReplay);
+      expect(jsonBReplay.ok).toBe(true);
+      expect(jsonBReplay.data?.isReplay).toBe(true);
+      expect(jsonBReplay.data?.conversationId).toBe(CONVERSATION_B_ID);
+      expect(jsonBReplay.data?.response.assistantText).toContain(SUBJECT_B_ID);
+    });
+
+    // T1-08: Sujeto B intenta crear conversación en proyecto perteneciente a A
+    it("T1-08: Sujeto B intenta crear conversación en proyecto perteneciente a A (404 project_not_found, 0 inserciones)", async () => {
+      const store = new InMemoryWorkspaceStore();
+      store.projects.push({
+        id: PROJECT_A_ID,
+        subjectId: SUBJECT_A_ID,
+        name: "Proyecto Privado de A",
+        lifecycleStatus: "active",
+      });
+
+      const initialConversationCount = store.conversations.length;
+
+      const handler = createWorkspaceConversationsCollectionHandler({
+        getSession: async () => sessionSubjectB,
+        runtimeFactory: (): WorkspaceConversationManagementRuntime => ({
+          managementService: createStoreBackedManagementService(store),
+          subjectRepository: createMultiSubjectRepository(),
+        }),
+      });
+
+      const request = new Request(
+        "https://www.buholex.com/api/workspace/conversations",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://www.buholex.com",
+          },
+          body: JSON.stringify({
+            scopeKind: "project",
+            projectId: PROJECT_A_ID,
+          }),
+        }
+      );
+
+      const response = await handler(request);
+
+      expect(response.status).toBe(404);
+      const json = (await response.json()) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      expect(json.ok).toBe(false);
+      expect(json.error.code).toBe("project_not_found");
+
+      // Cero inserciones en el almacén de conversaciones
+      expect(store.conversations.length).toBe(initialConversationCount);
     });
   });
 

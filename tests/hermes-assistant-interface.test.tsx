@@ -3673,4 +3673,294 @@ describe("EVII-04-FRONTEND-01A-R1: Post-Audit Remediation Suite (Requirements 01
       expect(postCountRef.count).toBe(0);
     });
   });
+
+  // =========================================================================
+  // EVII-04-FRONTEND-01B-T1: Pruebas Negativas de Aislamiento Frontend
+  // =========================================================================
+  describe("EVII-04-FRONTEND-01B-T1 — Pruebas Negativas de Aislamiento Frontend (URL Manipulada)", () => {
+    function setupT1MockFetch(options?: {
+      readonly foreignProjectId?: string;
+      readonly foreignConversationId?: string;
+    }) {
+      const postCountRef = { count: 0 };
+      const mockFetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const urlStr = String(url);
+
+        // Projects: returns only B's legitimate projects (p-b1)
+        if (urlStr.startsWith("/api/workspace/projects")) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "p-b1",
+                    name: "Proyecto Legitimo B",
+                    description: "Proyecto propio del usuario B",
+                    lifecycleStatus: "active",
+                    createdAt: "2026-11-15T10:00:00Z",
+                    updatedAt: "2026-11-15T10:00:00Z",
+                  },
+                ],
+                nextCursor: null,
+                hasMore: false,
+              },
+            })
+          );
+        }
+
+        // Foreign project request returns 404 project_not_found
+        if (options?.foreignProjectId && urlStr.includes(options.foreignProjectId)) {
+          return Promise.resolve(
+            createJsonResponse(
+              {
+                ok: false,
+                error: {
+                  code: "project_not_found",
+                  message: "El proyecto especificado no existe o no se encuentra autorizado.",
+                },
+              },
+              404
+            )
+          );
+        }
+
+        // Foreign conversation messages request returns 404 conversation_not_found
+        if (options?.foreignConversationId && urlStr.includes(options.foreignConversationId)) {
+          return Promise.resolve(
+            createJsonResponse(
+              {
+                ok: false,
+                error: {
+                  code: "conversation_not_found",
+                  message: "La conversación solicitada no existe o no se encuentra autorizada.",
+                },
+              },
+              404
+            )
+          );
+        }
+
+        // Conversations in general scope: returns B's general conversation (c-b-gen)
+        if (urlStr.startsWith("/api/workspace/conversations?scopeKind=general")) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "c-b-gen",
+                    projectId: null,
+                    scopeKind: "general",
+                    lastTurnSequence: 1,
+                    lifecycleStatus: "active",
+                    createdAt: "2026-11-15T10:00:00Z",
+                    updatedAt: "2026-11-15T10:00:00Z",
+                  },
+                ],
+                nextCursor: null,
+                hasMore: false,
+              },
+            })
+          );
+        }
+
+        // Conversations in project scope for p-b1: returns B's project conversation (c-b-proj)
+        if (
+          urlStr.startsWith("/api/workspace/conversations?scopeKind=project&projectId=p-b1") ||
+          urlStr.startsWith("/api/workspace/conversations?projectId=p-b1")
+        ) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "c-b-proj",
+                    projectId: "p-b1",
+                    scopeKind: "project",
+                    lastTurnSequence: 1,
+                    lifecycleStatus: "active",
+                    createdAt: "2026-11-15T10:00:00Z",
+                    updatedAt: "2026-11-15T10:00:00Z",
+                  },
+                ],
+                nextCursor: null,
+                hasMore: false,
+              },
+            })
+          );
+        }
+
+        // Messages for c-b-gen
+        if (urlStr.includes("/api/workspace/conversations/c-b-gen/messages")) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "m-b-gen-1",
+                    turnSequence: 1,
+                    messageRole: "user",
+                    content: "Mensaje legítimo en general de B",
+                    createdAt: "2026-11-15T10:01:00Z",
+                  },
+                ],
+                nextCursor: null,
+                hasMore: false,
+              },
+            })
+          );
+        }
+
+        // Messages for c-b-proj
+        if (urlStr.includes("/api/workspace/conversations/c-b-proj/messages")) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                items: [
+                  {
+                    id: "m-b-proj-1",
+                    turnSequence: 1,
+                    messageRole: "user",
+                    content: "Mensaje legítimo en proyecto de B",
+                    createdAt: "2026-11-15T10:01:00Z",
+                  },
+                ],
+                nextCursor: null,
+                hasMore: false,
+              },
+            })
+          );
+        }
+
+        if (urlStr.includes("/messages")) {
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: { items: [], nextCursor: null, hasMore: false },
+            })
+          );
+        }
+
+        if (urlStr === "/api/workspace/conversation" && init?.method === "POST") {
+          postCountRef.count += 1;
+          return Promise.resolve(
+            createJsonResponse({
+              ok: true,
+              data: {
+                conversationId: "c-b-gen",
+                userMessageId: "u-b-1",
+                assistantMessageId: "a-b-1",
+                userTurnSequence: 1,
+                assistantTurnSequence: 2,
+                response: { assistantText: "Respuesta de prueba B", citations: [] },
+                isReplay: false,
+                completedAt: "2026-11-15T10:02:00Z",
+              },
+            })
+          );
+        }
+
+        return Promise.reject(new Error(`Unhandled mock fetch in T1 suite: ${urlStr}`));
+      });
+
+      return { mockFetch, postCountRef };
+    }
+
+    // T1-01: Usuario B carga /app/asistente con projectId perteneciente a A
+    it("T1-01: Usuario B carga /app/asistente con projectId ajeno perteneciente a A", async () => {
+      const foreignProjectId = "p-foreign-a";
+      mockSearchParams = new URLSearchParams(`projectId=${foreignProjectId}`);
+      const { mockFetch, postCountRef } = setupT1MockFetch({ foreignProjectId });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      // Wait for projects and legitimate state to stabilize
+      await waitFor(() => {
+        expect(screen.getAllByText(/Proyecto Legitimo B/i).length).toBeGreaterThan(0);
+      });
+
+      // 1. Foreign project is not selected or displayed in header
+      expect(screen.queryByText(foreignProjectId)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Proyecto: p-foreign-a/i)).not.toBeInTheDocument();
+
+      // 2. Only authorized projects of B are shown in UI select
+      const select = screen.getByLabelText(/Seleccionar proyecto/i);
+      expect(select).toHaveValue("p-b1");
+      expect(screen.getByRole("option", { name: "Proyecto Legitimo B" })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: foreignProjectId })).not.toBeInTheDocument();
+
+      // 3. Component maintains valid state (active scope is project, header shows valid project)
+      expect(screen.getByRole("tab", { name: /Proyecto/i })).toHaveAttribute("aria-selected", "true");
+      expect(
+        screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Proyecto Legitimo B/i)
+      ).toBeInTheDocument();
+
+      // 4. No unauthorized POST requests occur
+      expect(postCountRef.count).toBe(0);
+    });
+
+    // T1-02: Usuario B carga /app/asistente con conversationId perteneciente a A
+    it("T1-02: Usuario B carga /app/asistente con conversationId ajeno perteneciente a A", async () => {
+      const foreignConversationId = "c-foreign-a";
+      mockSearchParams = new URLSearchParams(`conversationId=${foreignConversationId}`);
+      const { mockFetch, postCountRef } = setupT1MockFetch({ foreignConversationId });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      // Wait for component to reconcile and load legitimate general conversations
+      await waitFor(() => {
+        expect(screen.getByText(/c-b-gen/i)).toBeInTheDocument();
+        expect(screen.getByText("Mensaje legítimo en general de B")).toBeInTheDocument();
+      });
+
+      // 1. Foreign conversation messages are NOT displayed
+      expect(screen.queryByText(/foreign/i)).not.toBeInTheDocument();
+
+      // 2. Foreign selection is discarded and replaced by legitimate conversation
+      expect(screen.getByText(/General c-b-gen/i)).toBeInTheDocument();
+
+      // 3. Header displays legitimate conversation turn and AES-256-GCM status
+      expect(screen.getByText(/Cifrado AES-256-GCM/i)).toBeInTheDocument();
+
+      // 4. No unauthorized dispatch occurs
+      expect(postCountRef.count).toBe(0);
+    });
+
+    // T1-03: Usuario B combina projectId propio con conversationId ajeno
+    it("T1-03: Usuario B combina projectId propio con conversationId ajeno", async () => {
+      const foreignConversationId = "c-foreign-a";
+      mockSearchParams = new URLSearchParams(`projectId=p-b1&conversationId=${foreignConversationId}`);
+      const { mockFetch, postCountRef } = setupT1MockFetch({ foreignConversationId });
+      global.fetch = mockFetch;
+
+      render(<HermesAssistantInterface />);
+
+      // Wait for component to stabilize in project scope with legitimate project conversation
+      await waitFor(() => {
+        expect(screen.getByText(/Proyecto: Proyecto Legitimo B/i)).toBeInTheDocument();
+        expect(screen.getByText(/c-b-proj/i)).toBeInTheDocument();
+        expect(screen.getByText("Mensaje legítimo en proyecto de B")).toBeInTheDocument();
+      });
+
+      // 1. Foreign conversation is rejected and not selected
+      expect(screen.queryByText(foreignConversationId)).not.toBeInTheDocument();
+
+      // 2. No foreign messages appear
+      expect(screen.queryByText(/foreign/i)).not.toBeInTheDocument();
+
+      // 3. Project conversations and general conversations are NOT mixed
+      expect(screen.queryByText("Mensaje legítimo en general de B")).not.toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /Proyecto/i })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: /General/i })).toHaveAttribute("aria-selected", "false");
+
+      // 4. No unauthorized dispatch
+      expect(postCountRef.count).toBe(0);
+    });
+  });
 });
