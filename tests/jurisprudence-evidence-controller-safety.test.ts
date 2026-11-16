@@ -18,6 +18,8 @@ import {
   EXPECTED_DOCKER_CONTEXT,
   EXPECTED_DOCKER_ENDPOINT,
   EXPECTED_DOCKER_IMAGE_TAG,
+  validateSecretFileName,
+  countBootstrapSqlStatements,
   type ControllerDependencies,
   type ControllerInitializationOptions,
   type DockerContextInfo,
@@ -28,6 +30,7 @@ import {
   type WindowsAclInspectionResult,
   type SimulatedContainerReceipt,
   type PureAbsenceVerificationResult,
+  type LifecycleDiagnosticsObserver,
 } from "./helpers/jurisprudence-evidence-docker-controller";
 import {
   type DockerContainerInspection,
@@ -71,6 +74,7 @@ interface MockDependencyControls {
   containerInspection?: DockerContainerInspection | undefined;
   portAvailable: boolean;
   aclResult: WindowsAclInspectionResult;
+  fileAclResult?: WindowsAclInspectionResult | undefined;
 }
 
 function createSampleValidInspection(
@@ -136,6 +140,24 @@ function createMockControls(overrides?: Partial<MockDependencyControls>): MockDe
       path: VALID_SECRET_DIR,
       exists: true,
       isDirectory: true,
+      isSymbolicLink: false,
+      isReparsePoint: false,
+      isInheritanceDisabled: true,
+      ownerSid: VALID_OWNER_SID,
+      ownerName: "USER",
+      explicitAccessEntries: [
+        { identity: "USER", mask: "FullControl", type: "Allow" },
+      ],
+      unauthorizedGroupAccessDetected: false,
+      dockerServiceAccountAccessible: true,
+      compliant: true,
+    },
+    fileAclResult: {
+      path: VALID_SECRET_FILE,
+      exists: true,
+      isDirectory: false,
+      isSymbolicLink: false,
+      isReparsePoint: false,
       isInheritanceDisabled: true,
       ownerSid: VALID_OWNER_SID,
       ownerName: "USER",
@@ -175,6 +197,14 @@ function createMockDependencies(controls: MockDependencyControls): ControllerDep
 
   const aclValidator: WindowsAclValidator = {
     inspectDirectoryAcl: async () => controls.aclResult,
+    inspectFileAcl: async (filePath: string) => {
+      if (!controls.fileAclResult) {
+        throw new Error(
+          `Test mock configuration defect: fileAclResult is required but not configured for path '${filePath}'`
+        );
+      }
+      return controls.fileAclResult;
+    },
   };
 
   return {
@@ -337,6 +367,8 @@ describe("EVII-04-EVIDENCE-BRIDGE-E3-I2-P1B-P1-R3: Disposable Docker Controller 
         path: VALID_SECRET_DIR,
         exists: false,
         isDirectory: false,
+        isSymbolicLink: false,
+        isReparsePoint: false,
         isInheritanceDisabled: true,
         ownerSid: VALID_OWNER_SID,
         explicitAccessEntries: [],
@@ -360,6 +392,8 @@ describe("EVII-04-EVIDENCE-BRIDGE-E3-I2-P1B-P1-R3: Disposable Docker Controller 
         path: VALID_SECRET_DIR,
         exists: true,
         isDirectory: true,
+        isSymbolicLink: false,
+        isReparsePoint: false,
         isInheritanceDisabled: true,
         ownerSid: VALID_OWNER_SID,
         explicitAccessEntries: [],
@@ -385,6 +419,8 @@ describe("EVII-04-EVIDENCE-BRIDGE-E3-I2-P1B-P1-R3: Disposable Docker Controller 
         path: VALID_SECRET_DIR,
         exists: true,
         isDirectory: true,
+        isSymbolicLink: false,
+        isReparsePoint: false,
         isInheritanceDisabled: false,
         ownerSid: VALID_OWNER_SID,
         explicitAccessEntries: [],
@@ -771,6 +807,8 @@ describe("EVII-04-EVIDENCE-BRIDGE-E3-I2-P1B-P1-R3: Disposable Docker Controller 
           path: VALID_SECRET_DIR,
           exists: true,
           isDirectory: true,
+          isSymbolicLink: false,
+          isReparsePoint: false,
           isInheritanceDisabled: true,
           ownerSid: VALID_OWNER_SID,
           ownerName: "USER",
@@ -891,6 +929,430 @@ describe("EVII-04-EVIDENCE-BRIDGE-E3-I2-P1B-P1-R3: Disposable Docker Controller 
           prepare: false,
         })
       ).toThrowError(/EVIDENCE_PHYSICAL_CONTROLLER_REQUIRED/);
+    });
+
+    // Regression 11: Secret file not found fails closed (SECRET_FILE_NOT_FOUND)
+    it("Regression 11: Secret file not found fails closed (SECRET_FILE_NOT_FOUND)", async () => {
+      const controls = createMockControls({
+        fileAclResult: {
+          path: VALID_SECRET_FILE,
+          exists: false,
+          isDirectory: false,
+          isSymbolicLink: false,
+          isReparsePoint: false,
+          isInheritanceDisabled: true,
+          ownerSid: VALID_OWNER_SID,
+          ownerName: "USER",
+          explicitAccessEntries: [],
+          unauthorizedGroupAccessDetected: false,
+          dockerServiceAccountAccessible: true,
+          compliant: false,
+          diagnosticCode: "SECRET_FILE_NOT_FOUND",
+        },
+      });
+      const ctrl = createDefaultController(controls);
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      await expect(ctrl.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_FILE_NOT_FOUND/
+      );
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 12: Secret file reparse point fails closed (SECRET_FILE_REPARSE_POINT_REJECTED)
+    it("Regression 12: Secret file reparse point fails closed (SECRET_FILE_REPARSE_POINT_REJECTED)", async () => {
+      const controls = createMockControls({
+        fileAclResult: {
+          path: VALID_SECRET_FILE,
+          exists: true,
+          isDirectory: false,
+          isSymbolicLink: true,
+          isReparsePoint: true,
+          isInheritanceDisabled: true,
+          ownerSid: VALID_OWNER_SID,
+          ownerName: "USER",
+          explicitAccessEntries: [
+            { identity: "USER", mask: "FullControl", type: "Allow" },
+          ],
+          unauthorizedGroupAccessDetected: false,
+          dockerServiceAccountAccessible: true,
+          compliant: true,
+        },
+      });
+      const ctrl = createDefaultController(controls);
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      await expect(ctrl.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_FILE_REPARSE_POINT_REJECTED/
+      );
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 13: Secret file unauthorized group access fails closed (SECRET_FILE_UNAUTHORIZED_GROUP)
+    it("Regression 13: Secret file unauthorized group access fails closed (SECRET_FILE_UNAUTHORIZED_GROUP)", async () => {
+      const controls = createMockControls({
+        fileAclResult: {
+          path: VALID_SECRET_FILE,
+          exists: true,
+          isDirectory: false,
+          isSymbolicLink: false,
+          isReparsePoint: false,
+          isInheritanceDisabled: true,
+          ownerSid: VALID_OWNER_SID,
+          ownerName: "USER",
+          explicitAccessEntries: [
+            { identity: "USER", mask: "FullControl", type: "Allow" },
+          ],
+          unauthorizedGroupAccessDetected: true,
+          dockerServiceAccountAccessible: true,
+          compliant: false,
+        },
+      });
+      const ctrl = createDefaultController(controls);
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      await expect(ctrl.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_FILE_UNAUTHORIZED_GROUP/
+      );
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 14: Secret file owner mismatch fails closed (SECRET_FILE_OWNER_MISMATCH)
+    it("Regression 14: Secret file owner mismatch fails closed (SECRET_FILE_OWNER_MISMATCH)", async () => {
+      const foreignSid = "S-1-5-21-9999999999-9999999999-9999999999-9999";
+      const controls = createMockControls({
+        fileAclResult: {
+          path: VALID_SECRET_FILE,
+          exists: true,
+          isDirectory: false,
+          isSymbolicLink: false,
+          isReparsePoint: false,
+          isInheritanceDisabled: true,
+          ownerSid: foreignSid,
+          ownerName: "ATTACKER",
+          explicitAccessEntries: [
+            { identity: "ATTACKER", mask: "FullControl", type: "Allow" },
+          ],
+          unauthorizedGroupAccessDetected: false,
+          dockerServiceAccountAccessible: true,
+          compliant: true,
+        },
+      });
+      const ctrl = createDefaultController(controls);
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      await expect(ctrl.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_FILE_OWNER_MISMATCH/
+      );
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 15: secretFileName validation rejects path traversal, colons, Windows reserved names
+    it("Regression 15: secretFileName validation rejects dangerous paths and reserved names", () => {
+      expect(() => validateSecretFileName("../pass.txt")).toThrowError(/SECRET_FILE_NAME_PATH_SEPARATOR/);
+      expect(() => validateSecretFileName("/pass.txt")).toThrowError(/SECRET_FILE_NAME_PATH_SEPARATOR/);
+      expect(() => validateSecretFileName("C:/pass.txt")).toThrowError(/SECRET_FILE_NAME_PATH_SEPARATOR/);
+      expect(() => validateSecretFileName("pass:stream")).toThrowError(/SECRET_FILE_NAME_COLON_REJECTED/);
+      expect(() => validateSecretFileName("CON.txt")).toThrowError(/SECRET_FILE_NAME_RESERVED/);
+      expect(() => validateSecretFileName("AUX")).toThrowError(/SECRET_FILE_NAME_RESERVED/);
+      expect(() => validateSecretFileName("..")).toThrowError(/SECRET_FILE_NAME_TRAVERSAL/);
+      expect(() => validateSecretFileName(".")).toThrowError(/SECRET_FILE_NAME_TRAVERSAL/);
+      expect(() => validateSecretFileName("")).toThrowError(/SECRET_FILE_NAME_EMPTY/);
+      expect(() => validateSecretFileName("  ")).toThrowError(/SECRET_FILE_NAME_EMPTY/);
+      expect(() => validateSecretFileName("pass.txt ")).toThrowError(/SECRET_FILE_NAME_INVALID/);
+
+      // Valid names
+      expect(validateSecretFileName("pg_admin_password.txt")).toBe("pg_admin_password.txt");
+      expect(validateSecretFileName("custom_secret.key")).toBe("custom_secret.key");
+
+      // Controller rejects invalid secretFileName at construction
+      const deps = createMockDependencies(createMockControls());
+      expect(
+        () =>
+          new DisposableDockerController(
+            {
+              runId: VALID_RUN_ID,
+              immutableImageId: VALID_IMAGE_ID_SHA256,
+              secretDirectoryPath: VALID_SECRET_DIR,
+              secretFileName: "../traversal.txt",
+            },
+            deps
+          )
+      ).toThrowError(/SECRET_FILE_NAME_PATH_SEPARATOR/);
+    });
+
+    // Regression 16: Windows ACL inspection result with omitted isReparsePoint or isSymbolicLink fails closed
+    it("Regression 16: Windows ACL inspection result with omitted isReparsePoint or isSymbolicLink fails closed", async () => {
+      // 16a. Directory ACL incomplete
+      const baseDirAcl = {
+        path: VALID_SECRET_DIR,
+        exists: true,
+        isDirectory: true,
+        isSymbolicLink: false,
+        isReparsePoint: false,
+        isInheritanceDisabled: true,
+        ownerSid: VALID_OWNER_SID,
+        ownerName: "USER",
+        explicitAccessEntries: [
+          { identity: "USER", mask: "FullControl", type: "Allow" as const },
+        ],
+        unauthorizedGroupAccessDetected: false,
+        dockerServiceAccountAccessible: true,
+        compliant: true,
+      };
+      Reflect.deleteProperty(baseDirAcl, "isReparsePoint");
+
+      const incompleteDirControls = createMockControls({
+        aclResult: baseDirAcl,
+      });
+      const ctrl1 = createDefaultController(incompleteDirControls);
+      await ctrl1.verifyApprovedEndpoint();
+      await ctrl1.verifyImageIdentity();
+      await ctrl1.checkResourceCollisions();
+      await ctrl1.verifyPortAvailability();
+      await expect(ctrl1.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_DIR_INCOMPLETE_RESULT/
+      );
+      expect(ctrl1.state).toBe("startup_failed");
+
+      // 16b. File ACL incomplete
+      const baseFileAcl = {
+        path: VALID_SECRET_FILE,
+        exists: true,
+        isDirectory: false,
+        isSymbolicLink: false,
+        isReparsePoint: false,
+        isInheritanceDisabled: true,
+        ownerSid: VALID_OWNER_SID,
+        ownerName: "USER",
+        explicitAccessEntries: [
+          { identity: "USER", mask: "FullControl", type: "Allow" as const },
+        ],
+        unauthorizedGroupAccessDetected: false,
+        dockerServiceAccountAccessible: true,
+        compliant: true,
+      };
+      Reflect.deleteProperty(baseFileAcl, "isSymbolicLink");
+
+      const incompleteFileControls = createMockControls({
+        fileAclResult: baseFileAcl,
+      });
+      const ctrl2 = createDefaultController(incompleteFileControls);
+      await ctrl2.verifyApprovedEndpoint();
+      await ctrl2.verifyImageIdentity();
+      await ctrl2.checkResourceCollisions();
+      await ctrl2.verifyPortAvailability();
+      await expect(ctrl2.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /SECRET_FILE_INCOMPLETE_RESULT/
+      );
+      expect(ctrl2.state).toBe("startup_failed");
+    });
+
+    // Regression 17: Mock without configured fileAclResult throws explicit configuration defect rather than fabricating positive evidence
+    it("Regression 17: Mock without configured fileAclResult throws explicit configuration defect", async () => {
+      const controls = createMockControls();
+      controls.fileAclResult = undefined; // Intentionally unconfigured
+
+      const deps = createMockDependencies(controls);
+      const ctrl = new DisposableDockerController(
+        {
+          runId: VALID_RUN_ID,
+          immutableImageId: VALID_IMAGE_ID_SHA256,
+          secretDirectoryPath: VALID_SECRET_DIR,
+        },
+        deps
+      );
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      await expect(ctrl.verifySecretStorageSecurity(VALID_OWNER_SID)).rejects.toThrowError(
+        /Test mock configuration defect: fileAclResult is required but not configured/
+      );
+      expect(ctrl.state).toBe("startup_failed");
+      expect(ctrl.preflightChecklist.secretStorageVerified).toBe(false);
+    });
+
+    // Regression 18: Dependency inspector exception transitions controller to startup_failed and invalidates accreditation
+    it("Regression 18: Dependency inspector exception transitions controller to startup_failed and invalidates accreditation", async () => {
+      const controls = createMockControls();
+
+      // Force docker.getCurrentContext to reject
+      const failingDocker: DockerMetadataReader = {
+        getCurrentContext: async () => {
+          throw new Error("Docker pipe connection refused: daemon unreachable");
+        },
+        inspectImage: async () => controls.imageInfo,
+        findContainerByName: async () => undefined,
+        findVolumeByName: async () => undefined,
+        inspectContainerById: async () => controls.containerInspection,
+      };
+
+      const failingCtrl = new DisposableDockerController(
+        {
+          runId: VALID_RUN_ID,
+          immutableImageId: VALID_IMAGE_ID_SHA256,
+          secretDirectoryPath: VALID_SECRET_DIR,
+        },
+        {
+          docker: failingDocker,
+          portProbe: { isPortAvailable: async () => true },
+          aclValidator: {
+            inspectDirectoryAcl: async () => controls.aclResult,
+            inspectFileAcl: async () => controls.fileAclResult!,
+          },
+        }
+      );
+
+      await expect(failingCtrl.verifyApprovedEndpoint()).rejects.toThrowError(
+        /Docker pipe connection refused/
+      );
+      expect(failingCtrl.state).toBe("startup_failed");
+      expect(failingCtrl.preflightChecklist.endpointVerified).toBe(false);
+      expect(() => failingCtrl.assertPreflightComplete()).toThrowError(/PREFLIGHT_INCOMPLETE/);
+    });
+
+    // Regression 19: Re-inspection failure after prior successful verification invalidates accreditation and transitions to startup_failed
+    it("Regression 19: Re-inspection failure after prior successful verification invalidates accreditation", async () => {
+      let imageLookupSucceeds = true;
+      const controls = createMockControls();
+
+      const mutableDocker: DockerMetadataReader = {
+        getCurrentContext: async () => controls.currentContext,
+        inspectImage: async () => {
+          if (!imageLookupSucceeds) {
+            throw new Error("Image inspect socket timed out");
+          }
+          return controls.imageInfo;
+        },
+        findContainerByName: async () => undefined,
+        findVolumeByName: async () => undefined,
+        inspectContainerById: async () => controls.containerInspection,
+      };
+
+      const ctrl = new DisposableDockerController(
+        {
+          runId: VALID_RUN_ID,
+          immutableImageId: VALID_IMAGE_ID_SHA256,
+          secretDirectoryPath: VALID_SECRET_DIR,
+        },
+        {
+          docker: mutableDocker,
+          portProbe: { isPortAvailable: async () => true },
+          aclValidator: {
+            inspectDirectoryAcl: async () => controls.aclResult,
+            inspectFileAcl: async () => controls.fileAclResult!,
+          },
+        }
+      );
+
+      // First run passes
+      await ctrl.verifyImageIdentity();
+      expect(ctrl.preflightChecklist.imageVerified).toBe(true);
+      expect(ctrl.state).toBe("initialized");
+
+      // Second run fails
+      imageLookupSucceeds = false;
+      await expect(ctrl.verifyImageIdentity()).rejects.toThrowError(/Image inspect socket timed out/);
+      expect(ctrl.preflightChecklist.imageVerified).toBe(false);
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 20: Diagnostic observer onTransition throwing exception does not impede lifecycle transition
+    it("Regression 20: Diagnostic observer onTransition throwing does not impede state transition", async () => {
+      const controls = createMockControls();
+      const faultyObserver: LifecycleDiagnosticsObserver = {
+        onTransition: () => {
+          throw new Error("Telemetry observer transport timeout");
+        },
+        onError: () => {},
+      };
+
+      const ctrl = new DisposableDockerController(
+        {
+          runId: VALID_RUN_ID,
+          immutableImageId: VALID_IMAGE_ID_SHA256,
+          secretDirectoryPath: VALID_SECRET_DIR,
+        },
+        {
+          ...createMockDependencies(controls),
+          diagnostics: faultyObserver,
+        }
+      );
+
+      await ctrl.verifyApprovedEndpoint();
+      await ctrl.verifyImageIdentity();
+      await ctrl.checkResourceCollisions();
+      await ctrl.verifyPortAvailability();
+
+      // Transition to secret_prepared must succeed despite faulty observer
+      await ctrl.verifySecretStorageSecurity(VALID_OWNER_SID);
+      expect(ctrl.state).toBe("secret_prepared");
+      expect(ctrl.preflightChecklist.secretStorageVerified).toBe(true);
+    });
+
+    // Regression 21: Diagnostic observer onError throwing exception does not impede startup_failed transition
+    it("Regression 21: Diagnostic observer onError throwing does not impede startup_failed transition", async () => {
+      const controls = createMockControls();
+      const faultyObserver: LifecycleDiagnosticsObserver = {
+        onTransition: () => {},
+        onError: () => {
+          throw new Error("Telemetry error pipeline crash");
+        },
+      };
+
+      const ctrl = new DisposableDockerController(
+        {
+          runId: VALID_RUN_ID,
+          immutableImageId: VALID_IMAGE_ID_SHA256,
+          secretDirectoryPath: VALID_SECRET_DIR,
+        },
+        {
+          ...createMockDependencies(controls),
+          diagnostics: faultyObserver,
+        }
+      );
+
+      // Recording failure must transition to startup_failed without uncaught observer exception
+      ctrl.recordBootstrapFailure(new Error("Database connection dropped"));
+      expect(ctrl.state).toBe("startup_failed");
+    });
+
+    // Regression 22: countBootstrapSqlStatements accurately counts statements across dollar quotes and comments
+    it("Regression 22: countBootstrapSqlStatements accurately counts statements across dollar quotes and comments", () => {
+      const sqlWithDoBlock = `
+        -- Header comment
+        CREATE SCHEMA IF NOT EXISTS "s1";
+        DO $$
+        BEGIN
+          PERFORM 1;
+          PERFORM 2;
+        END $$;
+        CREATE TABLE "s1"."t1" ("id" int);
+      `;
+      expect(countBootstrapSqlStatements(sqlWithDoBlock)).toBe(3);
+
+      const sqlWithDoubleQuotes = `
+        CREATE TABLE "my;schema"."my;table" ("id" int);
+        INSERT INTO "my;schema"."my;table" VALUES (1);
+      `;
+      expect(countBootstrapSqlStatements(sqlWithDoubleQuotes)).toBe(2);
+
+      const emptySql = "   ";
+      expect(countBootstrapSqlStatements(emptySql)).toBe(0);
     });
   });
 });

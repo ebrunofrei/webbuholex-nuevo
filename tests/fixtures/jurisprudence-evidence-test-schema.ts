@@ -127,6 +127,24 @@ export interface BootstrapSqlOptions {
   readonly adminUser?: string;
 }
 
+export type CanonicalBootstrapGroup =
+  | "create_schemas"
+  | "create_tables"
+  | "create_indexes"
+  | "boundary_schemas"
+  | "create_roles"
+  | "grant_privileges"
+  | "seed_fixtures";
+
+export interface CanonicalBootstrapStep {
+  readonly id: string;
+  readonly group: CanonicalBootstrapGroup;
+  readonly description: string;
+  readonly sql: string;
+}
+
+export const CANONICAL_BOOTSTRAP_STEP_COUNT = 21;
+
 /**
  * Escapes a single SQL string literal safely.
  */
@@ -135,18 +153,19 @@ function escapeSqlStringLiteral(value: string): string {
 }
 
 /**
- * Builds the complete schema bootstrap SQL for the disposable PostgreSQL 17 cluster.
+ * Returns the discrete canonical bootstrap steps for the disposable PostgreSQL 17 test cluster.
+ * Single source of truth for step definitions, ordering, and statement counting.
  */
-export function buildSchemaBootstrapSql(options: BootstrapSqlOptions): string {
+export function getCanonicalBootstrapSteps(options: BootstrapSqlOptions): readonly CanonicalBootstrapStep[] {
   const readPasswordLiteral = escapeSqlStringLiteral(options.readPasswordScramSha256);
 
-  const fixtureInserts = SYNTHETIC_EVIDENCE_FIXTURES.map((rec) => {
+  const fixtureSteps: CanonicalBootstrapStep[] = SYNTHETIC_EVIDENCE_FIXTURES.map((rec, index) => {
     const resNumLiteral = rec.resolutionNumber !== null ? escapeSqlStringLiteral(rec.resolutionNumber) : "NULL";
     const summaryLiteral = rec.summary !== null ? escapeSqlStringLiteral(rec.summary) : "NULL";
     const htmlUrlLiteral = rec.officialHtmlUrl !== null ? escapeSqlStringLiteral(rec.officialHtmlUrl) : "NULL";
     const pdfUrlLiteral = rec.officialPdfUrl !== null ? escapeSqlStringLiteral(rec.officialPdfUrl) : "NULL";
 
-    return `INSERT INTO "jurisprudence_public"."published_records" (
+    const sql = `INSERT INTO "jurisprudence_public"."published_records" (
       "id", "record_version", "slug", "title", "case_title", "case_number",
       "resolution_number", "resolution_type", "institution_name", "issuing_body",
       "matter", "issued_at", "summary", "source_name", "official_html_url",
@@ -170,18 +189,27 @@ export function buildSchemaBootstrapSql(options: BootstrapSqlOptions): string {
       ${pdfUrlLiteral},
       ${escapeSqlStringLiteral(rec.normalizedSearchText)}
     ) ON CONFLICT ("id") DO NOTHING;`;
-  }).join("\n");
 
-  return `
--- =========================================================================
--- EVII-04-EVIDENCE-BRIDGE-E3-I2: MINIMAL DISPOSABLE POSTGRESQL TEST SCHEMA
--- =========================================================================
+    return {
+      id: `step_${String(19 + index).padStart(2, "0")}_seed_${rec.id}`,
+      group: "seed_fixtures" as const,
+      description: `Insert Synthetic Test Record: ${rec.id}`,
+      sql,
+    };
+  });
 
--- 1. Create Jurisprudence Public Schema
-CREATE SCHEMA IF NOT EXISTS "jurisprudence_public";
-
--- 2. Create Published Records Table (incorporates 0019, 0029, 0030)
-CREATE TABLE IF NOT EXISTS "jurisprudence_public"."published_records" (
+  const coreSteps: CanonicalBootstrapStep[] = [
+    {
+      id: "step_01_create_public_schema",
+      group: "create_schemas",
+      description: "Create Public Schema",
+      sql: 'CREATE SCHEMA IF NOT EXISTS "jurisprudence_public";',
+    },
+    {
+      id: "step_02_create_published_records_table",
+      group: "create_tables",
+      description: "Create Published Records Table",
+      sql: `CREATE TABLE IF NOT EXISTS "jurisprudence_public"."published_records" (
     "id" varchar PRIMARY KEY NOT NULL,
     "record_version" integer NOT NULL,
     "slug" varchar,
@@ -202,29 +230,67 @@ CREATE TABLE IF NOT EXISTS "jurisprudence_public"."published_records" (
     "search_vector" tsvector GENERATED ALWAYS AS (to_tsvector('spanish', normalized_search_text)) STORED,
     CONSTRAINT "published_records_slug_unique" UNIQUE("slug"),
     CONSTRAINT "published_record_version_positive" CHECK ("record_version" > 0)
-);
-
--- 3. Create Search and Filter Indexes
-CREATE INDEX IF NOT EXISTS "published_records_case_idx" ON "jurisprudence_public"."published_records" USING btree ("case_number");
-CREATE INDEX IF NOT EXISTS "published_records_resolution_idx" ON "jurisprudence_public"."published_records" USING btree ("resolution_number");
-CREATE INDEX IF NOT EXISTS "published_records_issued_at_idx" ON "jurisprudence_public"."published_records" USING btree ("issued_at");
-CREATE INDEX IF NOT EXISTS "published_records_fts_gin_idx" ON "jurisprudence_public"."published_records" USING gin ("search_vector");
-
--- 4. Create Isolation Boundary Placeholder Schemas
-CREATE SCHEMA IF NOT EXISTS "workspace_private";
-CREATE TABLE IF NOT EXISTS "workspace_private"."internal_dossiers" (
+);`,
+    },
+    {
+      id: "step_03_create_case_idx",
+      group: "create_indexes",
+      description: "Create Published Records Case Number Index",
+      sql: 'CREATE INDEX IF NOT EXISTS "published_records_case_idx" ON "jurisprudence_public"."published_records" USING btree ("case_number");',
+    },
+    {
+      id: "step_04_create_resolution_idx",
+      group: "create_indexes",
+      description: "Create Published Records Resolution Number Index",
+      sql: 'CREATE INDEX IF NOT EXISTS "published_records_resolution_idx" ON "jurisprudence_public"."published_records" USING btree ("resolution_number");',
+    },
+    {
+      id: "step_05_create_issued_at_idx",
+      group: "create_indexes",
+      description: "Create Published Records Issued At Index",
+      sql: 'CREATE INDEX IF NOT EXISTS "published_records_issued_at_idx" ON "jurisprudence_public"."published_records" USING btree ("issued_at");',
+    },
+    {
+      id: "step_06_create_fts_gin_idx",
+      group: "create_indexes",
+      description: "Create Published Records Full-Text Search GIN Index",
+      sql: 'CREATE INDEX IF NOT EXISTS "published_records_fts_gin_idx" ON "jurisprudence_public"."published_records" USING gin ("search_vector");',
+    },
+    {
+      id: "step_07_create_boundary_workspace_private_schema",
+      group: "boundary_schemas",
+      description: "Create Isolation Boundary Workspace Private Schema",
+      sql: 'CREATE SCHEMA IF NOT EXISTS "workspace_private";',
+    },
+    {
+      id: "step_08_create_boundary_internal_dossiers_table",
+      group: "boundary_schemas",
+      description: "Create Isolation Boundary Internal Dossiers Table",
+      sql: `CREATE TABLE IF NOT EXISTS "workspace_private"."internal_dossiers" (
     "id" varchar PRIMARY KEY NOT NULL,
     "confidential_notes" text NOT NULL
-);
-
-CREATE SCHEMA IF NOT EXISTS "hermes_control";
-CREATE TABLE IF NOT EXISTS "hermes_control"."leases" (
+);`,
+    },
+    {
+      id: "step_09_create_boundary_hermes_control_schema",
+      group: "boundary_schemas",
+      description: "Create Isolation Boundary Hermes Control Schema",
+      sql: 'CREATE SCHEMA IF NOT EXISTS "hermes_control";',
+    },
+    {
+      id: "step_10_create_boundary_leases_table",
+      group: "boundary_schemas",
+      description: "Create Isolation Boundary Leases Table",
+      sql: `CREATE TABLE IF NOT EXISTS "hermes_control"."leases" (
     "id" varchar PRIMARY KEY NOT NULL,
     "lease_token" varchar NOT NULL
-);
-
--- 5. Role Setup and Privilege Boundary
-DO $$
+);`,
+    },
+    {
+      id: "step_11_create_roles_block",
+      group: "create_roles",
+      description: "Create Runtime and Login Roles",
+      sql: `DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'jurisprudence_public_read_runtime') THEN
         CREATE ROLE jurisprudence_public_read_runtime NOLOGIN;
@@ -235,22 +301,60 @@ BEGIN
     ELSE
         ALTER ROLE jurisprudence_public_read_login WITH ENCRYPTED PASSWORD ${readPasswordLiteral};
     END IF;
-END $$;
+END $$;`,
+    },
+    {
+      id: "step_12_grant_runtime_to_login",
+      group: "grant_privileges",
+      description: "Grant Runtime Role to Login Role",
+      sql: "GRANT jurisprudence_public_read_runtime TO jurisprudence_public_read_login WITH SET TRUE, INHERIT FALSE, ADMIN FALSE;",
+    },
+    {
+      id: "step_13_grant_public_schema_usage",
+      group: "grant_privileges",
+      description: "Grant Minimal Read-Only Schema Privileges",
+      sql: "GRANT USAGE ON SCHEMA jurisprudence_public TO jurisprudence_public_read_runtime;",
+    },
+    {
+      id: "step_14_grant_published_records_select",
+      group: "grant_privileges",
+      description: "Grant Minimal Read-Only Table Privileges",
+      sql: "GRANT SELECT ON jurisprudence_public.published_records TO jurisprudence_public_read_runtime;",
+    },
+    {
+      id: "step_15_revoke_workspace_private_schema",
+      group: "grant_privileges",
+      description: "Revoke Privileges on Workspace Private Schema",
+      sql: "REVOKE ALL ON SCHEMA workspace_private FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;",
+    },
+    {
+      id: "step_16_revoke_workspace_private_tables",
+      group: "grant_privileges",
+      description: "Revoke Privileges on Workspace Private Tables",
+      sql: "REVOKE ALL ON ALL TABLES IN SCHEMA workspace_private FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;",
+    },
+    {
+      id: "step_17_revoke_hermes_control_schema",
+      group: "grant_privileges",
+      description: "Revoke Privileges on Hermes Control Schema",
+      sql: "REVOKE ALL ON SCHEMA hermes_control FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;",
+    },
+    {
+      id: "step_18_revoke_hermes_control_tables",
+      group: "grant_privileges",
+      description: "Revoke Privileges on Hermes Control Tables",
+      sql: "REVOKE ALL ON ALL TABLES IN SCHEMA hermes_control FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;",
+    },
+  ];
 
--- 6. Grant Runtime Role to Login Role
-GRANT jurisprudence_public_read_runtime TO jurisprudence_public_read_login WITH SET TRUE, INHERIT FALSE, ADMIN FALSE;
+  return Object.freeze([...coreSteps, ...fixtureSteps]);
+}
 
--- 7. Grant Minimal Read-Only Privileges
-GRANT USAGE ON SCHEMA jurisprudence_public TO jurisprudence_public_read_runtime;
-GRANT SELECT ON jurisprudence_public.published_records TO jurisprudence_public_read_runtime;
-
--- 8. Fail-Closed Boundaries: Revoke all access on private schemas from public and read roles
-REVOKE ALL ON SCHEMA workspace_private FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;
-REVOKE ALL ON ALL TABLES IN SCHEMA workspace_private FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;
-REVOKE ALL ON SCHEMA hermes_control FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;
-REVOKE ALL ON ALL TABLES IN SCHEMA hermes_control FROM PUBLIC, jurisprudence_public_read_login, jurisprudence_public_read_runtime;
-
--- 9. Insert Synthetic Fixtures
-${fixtureInserts}
-`;
+/**
+ * Builds the complete schema bootstrap SQL for the disposable PostgreSQL 17 cluster.
+ * Preserves existing public string-returning interface while deriving from canonical steps.
+ */
+export function buildSchemaBootstrapSql(options: BootstrapSqlOptions): string {
+  const steps = getCanonicalBootstrapSteps(options);
+  return steps.map((s) => s.sql.trim()).join("\n\n");
 }

@@ -38,6 +38,7 @@ import {
   EVIDENCE_TEST_DOCKER_VOLUME_PREFIX,
   EVIDENCE_TEST_DOCKER_LABEL_RUN_ID,
   EVIDENCE_TEST_DOCKER_LABEL_MANAGED_BY,
+  EVIDENCE_TEST_DOCKER_LABEL_TARGET_DB,
 } from "./jurisprudence-evidence-test-harness";
 
 // =========================================================================
@@ -83,6 +84,9 @@ export interface WindowsAclInspectionResult {
   readonly path: string;
   readonly exists: boolean;
   readonly isDirectory: boolean;
+  readonly isSymbolicLink: boolean;
+  readonly isReparsePoint: boolean;
+  readonly targetPath?: string | undefined;
   readonly isInheritanceDisabled: boolean;
   readonly ownerSid: string;
   readonly ownerName?: string | undefined;
@@ -261,6 +265,7 @@ export interface PortAvailabilityProbe {
 
 export interface WindowsAclValidator {
   inspectDirectoryAcl(directoryPath: string): Promise<WindowsAclInspectionResult>;
+  inspectFileAcl(filePath: string): Promise<WindowsAclInspectionResult>;
 }
 
 export interface LifecycleDiagnosticsObserver {
@@ -280,6 +285,200 @@ export interface ControllerInitializationOptions {
   readonly immutableImageId: string;
   readonly secretDirectoryPath: string;
   readonly secretFileName?: string | undefined;
+}
+
+/**
+ * Validates that secretFileName is a simple, safe file name without directory traversal,
+ * absolute paths, alternate data streams, or reserved Windows device names.
+ */
+export function validateSecretFileName(fileName: string): string {
+  if (typeof fileName !== "string" || fileName.trim().length === 0) {
+    throw new DisposableDockerControllerError(
+      "secretFileName must be a non-empty string",
+      "SECRET_FILE_NAME_EMPTY"
+    );
+  }
+
+  if (fileName !== fileName.trim()) {
+    throw new DisposableDockerControllerError(
+      "secretFileName cannot contain leading or trailing whitespace",
+      "SECRET_FILE_NAME_INVALID"
+    );
+  }
+
+  if (fileName.includes("/") || fileName.includes("\\")) {
+    throw new DisposableDockerControllerError(
+      `secretFileName cannot contain path separators ('/' or '\\'): '${fileName}'`,
+      "SECRET_FILE_NAME_PATH_SEPARATOR"
+    );
+  }
+
+  if (fileName.includes(":")) {
+    throw new DisposableDockerControllerError(
+      `secretFileName cannot contain colons or alternate data stream specifiers (':'): '${fileName}'`,
+      "SECRET_FILE_NAME_COLON_REJECTED"
+    );
+  }
+
+  if (fileName === "." || fileName === ".." || fileName.includes("..")) {
+    throw new DisposableDockerControllerError(
+      `secretFileName cannot be '.' or '..' or contain relative traversal: '${fileName}'`,
+      "SECRET_FILE_NAME_TRAVERSAL"
+    );
+  }
+
+  if (/[*?"<>|]/.test(fileName)) {
+    throw new DisposableDockerControllerError(
+      `secretFileName contains invalid filesystem characters: '${fileName}'`,
+      "SECRET_FILE_NAME_INVALID_CHARS"
+    );
+  }
+
+  if (fileName.endsWith(".") || fileName.endsWith(" ")) {
+    throw new DisposableDockerControllerError(
+      `secretFileName cannot end with a dot or space: '${fileName}'`,
+      "SECRET_FILE_NAME_TRAILING_DOT_OR_SPACE"
+    );
+  }
+
+  const baseName = fileName.split(".")[0]!.toUpperCase();
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(baseName)) {
+    throw new DisposableDockerControllerError(
+      `secretFileName cannot use Windows reserved device name '${baseName}': '${fileName}'`,
+      "SECRET_FILE_NAME_RESERVED"
+    );
+  }
+
+  if (!/^[a-zA-Z0-9_\-\.]+$/.test(fileName)) {
+    throw new DisposableDockerControllerError(
+      `secretFileName contains forbidden characters: '${fileName}' (allowed: alphanumeric, dot, underscore, hyphen)`,
+      "SECRET_FILE_NAME_INVALID"
+    );
+  }
+
+  return fileName;
+}
+
+/**
+ * Safely counts discrete SQL statements in bootstrap SQL without splitting inside
+ * dollar-quoted blocks ($$ ... $$), double-quoted identifiers ("..."), single-quoted
+ * strings ('...'), or comments (-- and /* ... *\/).
+ */
+export function countBootstrapSqlStatements(bootstrapSql: string): number {
+  if (!bootstrapSql || typeof bootstrapSql !== "string" || bootstrapSql.trim().length === 0) {
+    return 0;
+  }
+  let count = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inDollarQuote = false;
+  let dollarTag = "";
+  let inSingleLineComment = false;
+  let inMultiLineComment = false;
+  let hasCharsInStatement = false;
+
+  let i = 0;
+  const n = bootstrapSql.length;
+  while (i < n) {
+    const char = bootstrapSql[i]!;
+    const nextChar = i + 1 < n ? bootstrapSql[i + 1]! : "";
+
+    if (inSingleLineComment) {
+      if (char === "\n") inSingleLineComment = false;
+      i++;
+      continue;
+    }
+    if (inMultiLineComment) {
+      if (char === "*" && nextChar === "/") {
+        inMultiLineComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (char === "'") {
+        if (nextChar === "'") {
+          i += 2;
+          continue;
+        }
+        inSingleQuote = false;
+      }
+      i++;
+      continue;
+    }
+    if (inDoubleQuote) {
+      if (char === '"') {
+        if (nextChar === '"') {
+          i += 2;
+          continue;
+        }
+        inDoubleQuote = false;
+      }
+      i++;
+      continue;
+    }
+    if (inDollarQuote) {
+      if (char === "$" && bootstrapSql.startsWith(dollarTag, i)) {
+        i += dollarTag.length;
+        inDollarQuote = false;
+        dollarTag = "";
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (char === "-" && nextChar === "-") {
+      inSingleLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (char === "/" && nextChar === "*") {
+      inMultiLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (char === "'") {
+      inSingleQuote = true;
+      hasCharsInStatement = true;
+      i++;
+      continue;
+    }
+    if (char === '"') {
+      inDoubleQuote = true;
+      hasCharsInStatement = true;
+      i++;
+      continue;
+    }
+    if (char === "$") {
+      const match = bootstrapSql.slice(i).match(/^\$[a-zA-Z0-9_]*\$/);
+      if (match) {
+        dollarTag = match[0]!;
+        inDollarQuote = true;
+        hasCharsInStatement = true;
+        i += dollarTag.length;
+        continue;
+      }
+    }
+    if (char === ";") {
+      if (hasCharsInStatement) {
+        count++;
+        hasCharsInStatement = false;
+      }
+      i++;
+      continue;
+    }
+    if (char.trim().length > 0) {
+      hasCharsInStatement = true;
+    }
+    i++;
+  }
+  if (hasCharsInStatement) {
+    count++;
+  }
+  return count;
 }
 
 // =========================================================================
@@ -323,8 +522,10 @@ export class DisposableDockerController {
       );
     }
 
-    const fileName = options.secretFileName ?? "pg_admin_password.txt";
-    const secretFilePath = `${options.secretDirectoryPath.replace(/\\/g, "/")}/${fileName}`;
+    const rawFileName = options.secretFileName ?? "pg_admin_password.txt";
+    const validatedFileName = validateSecretFileName(rawFileName);
+    const normalizedSecretDir = options.secretDirectoryPath.replace(/\\/g, "/").replace(/\/+$/, "");
+    const secretFilePath = `${normalizedSecretDir}/${validatedFileName}`;
 
     this._identity = Object.freeze({
       runId: validatedRunId,
@@ -364,12 +565,20 @@ export class DisposableDockerController {
         `Illegal lifecycle transition from '${this._state}' to '${toState}' for run '${this._identity.runId}'`,
         "ILLEGAL_LIFECYCLE_TRANSITION"
       );
-      this._deps.diagnostics?.onError("lifecycle_transition", err, this._identity.runId);
+      try {
+        this._deps.diagnostics?.onError("lifecycle_transition", err, this._identity.runId);
+      } catch {
+        // Diagnostic observer exceptions must not mask or impede primary error
+      }
       throw err;
     }
     const from = this._state;
     this._state = toState;
-    this._deps.diagnostics?.onTransition(from, toState, this._identity.runId);
+    try {
+      this._deps.diagnostics?.onTransition(from, toState, this._identity.runId);
+    } catch {
+      // Diagnostic observer exceptions must not revert safe state or impede transition
+    }
   }
 
   assertPreflightComplete(): void {
@@ -392,178 +601,354 @@ export class DisposableDockerController {
   // STEP 1: VERIFY DOCKER ENDPOINT TRUST
   // -----------------------------------------------------------------------
   async verifyApprovedEndpoint(): Promise<void> {
-    const contextInfo = await this._deps.docker.getCurrentContext();
+    this._preflight.endpointVerified = false;
+    try {
+      const contextInfo = await this._deps.docker.getCurrentContext();
 
-    if (!contextInfo.isCurrent) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Docker context '${contextInfo.name}' is not marked as the current active context`,
-        "CONTEXT_NOT_CURRENT"
-      );
+      if (!contextInfo.isCurrent) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Docker context '${contextInfo.name}' is not marked as the current active context`,
+          "CONTEXT_NOT_CURRENT"
+        );
+      }
+
+      if (contextInfo.name !== EXPECTED_DOCKER_CONTEXT) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Docker context '${contextInfo.name}' is unauthorized. Strictly required: '${EXPECTED_DOCKER_CONTEXT}'`,
+          "CONTEXT_NOT_APPROVED"
+        );
+      }
+
+      if (contextInfo.endpoint !== EXPECTED_DOCKER_ENDPOINT) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Docker endpoint '${contextInfo.endpoint}' is unauthorized. Expected local named pipe '${EXPECTED_DOCKER_ENDPOINT}'`,
+          "ENDPOINT_REMOTE_REJECTED"
+        );
+      }
+
+      this._preflight.endpointVerified = true;
+    } catch (err) {
+      this._preflight.endpointVerified = false;
+      if (canTransitionLifecycle(this._state, "startup_failed")) {
+        this._transition("startup_failed");
+      }
+      throw err;
     }
-
-    if (contextInfo.name !== EXPECTED_DOCKER_CONTEXT) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Docker context '${contextInfo.name}' is unauthorized. Strictly required: '${EXPECTED_DOCKER_CONTEXT}'`,
-        "CONTEXT_NOT_APPROVED"
-      );
-    }
-
-    if (contextInfo.endpoint !== EXPECTED_DOCKER_ENDPOINT) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Docker endpoint '${contextInfo.endpoint}' is unauthorized. Expected local named pipe '${EXPECTED_DOCKER_ENDPOINT}'`,
-        "ENDPOINT_REMOTE_REJECTED"
-      );
-    }
-
-    this._preflight.endpointVerified = true;
   }
 
   // -----------------------------------------------------------------------
   // STEP 2: VERIFY LOCAL IMAGE IDENTITY
   // -----------------------------------------------------------------------
   async verifyImageIdentity(): Promise<void> {
-    const imageInfo = await this._deps.docker.inspectImage(EXPECTED_DOCKER_IMAGE_TAG);
+    this._preflight.imageVerified = false;
+    try {
+      const imageInfo = await this._deps.docker.inspectImage(EXPECTED_DOCKER_IMAGE_TAG);
 
-    if (!imageInfo) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Required Docker image '${EXPECTED_DOCKER_IMAGE_TAG}' is not available locally`,
-        "IMAGE_NOT_FOUND"
-      );
+      if (!imageInfo) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Required Docker image '${EXPECTED_DOCKER_IMAGE_TAG}' is not available locally`,
+          "IMAGE_NOT_FOUND"
+        );
+      }
+
+      if (imageInfo.id.toLowerCase() !== this._identity.immutableImageId.toLowerCase()) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Image ID mismatch: expected '${this._identity.immutableImageId}', got '${imageInfo.id}'`,
+          "IMAGE_ID_MISMATCH"
+        );
+      }
+
+      this._preflight.imageVerified = true;
+    } catch (err) {
+      this._preflight.imageVerified = false;
+      if (canTransitionLifecycle(this._state, "startup_failed")) {
+        this._transition("startup_failed");
+      }
+      throw err;
     }
-
-    if (imageInfo.id.toLowerCase() !== this._identity.immutableImageId.toLowerCase()) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Image ID mismatch: expected '${this._identity.immutableImageId}', got '${imageInfo.id}'`,
-        "IMAGE_ID_MISMATCH"
-      );
-    }
-
-    this._preflight.imageVerified = true;
   }
 
   // -----------------------------------------------------------------------
   // STEP 3: CHECK RESOURCE COLLISIONS & PORT AVAILABILITY
   // -----------------------------------------------------------------------
   async checkResourceCollisions(): Promise<void> {
-    const existingContainer = await this._deps.docker.findContainerByName(this._identity.containerName);
-    if (existingContainer) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Resource collision: container '${this._identity.containerName}' already exists`,
-        "CONTAINER_NAME_COLLISION"
-      );
-    }
+    this._preflight.noCollisionsVerified = false;
+    try {
+      const existingContainer = await this._deps.docker.findContainerByName(this._identity.containerName);
+      if (existingContainer) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Resource collision: container '${this._identity.containerName}' already exists`,
+          "CONTAINER_NAME_COLLISION"
+        );
+      }
 
-    const existingVolume = await this._deps.docker.findVolumeByName(this._identity.volumeName);
-    if (existingVolume) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Resource collision: volume '${this._identity.volumeName}' already exists`,
-        "VOLUME_NAME_COLLISION"
-      );
-    }
+      const existingVolume = await this._deps.docker.findVolumeByName(this._identity.volumeName);
+      if (existingVolume) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Resource collision: volume '${this._identity.volumeName}' already exists`,
+          "VOLUME_NAME_COLLISION"
+        );
+      }
 
-    this._preflight.noCollisionsVerified = true;
+      this._preflight.noCollisionsVerified = true;
+    } catch (err) {
+      this._preflight.noCollisionsVerified = false;
+      if (canTransitionLifecycle(this._state, "startup_failed")) {
+        this._transition("startup_failed");
+      }
+      throw err;
+    }
   }
 
   async verifyPortAvailability(): Promise<void> {
-    const available = await this._deps.portProbe.isPortAvailable(
-      this._identity.hostPort,
-      this._identity.hostIp
-    );
-    if (!available) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Dedicated test port ${this._identity.hostPort} on ${this._identity.hostIp} is already occupied`,
-        "PORT_OCCUPIED"
+    this._preflight.portAvailableVerified = false;
+    try {
+      const available = await this._deps.portProbe.isPortAvailable(
+        this._identity.hostPort,
+        this._identity.hostIp
       );
-    }
+      if (!available) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Dedicated test port ${this._identity.hostPort} on ${this._identity.hostIp} is already occupied`,
+          "PORT_OCCUPIED"
+        );
+      }
 
-    this._preflight.portAvailableVerified = true;
+      this._preflight.portAvailableVerified = true;
+    } catch (err) {
+      this._preflight.portAvailableVerified = false;
+      if (canTransitionLifecycle(this._state, "startup_failed")) {
+        this._transition("startup_failed");
+      }
+      throw err;
+    }
   }
 
   // -----------------------------------------------------------------------
   // STEP 4: VERIFY SECRET STORAGE SECURITY & WINDOWS ACLS
   // -----------------------------------------------------------------------
   async verifySecretStorageSecurity(expectedOwnerSid: string): Promise<void> {
-    if (
-      typeof expectedOwnerSid !== "string" ||
-      !/^S-1-[0-59]-\d+(-\d+)+$/.test(expectedOwnerSid.trim())
-    ) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Invalid or missing expectedOwnerSid: '${expectedOwnerSid}' (must be a valid Windows SID format like 'S-1-5-21-...')`,
-        "SECRET_ACL_OWNER_SID_INVALID"
+    this._preflight.secretStorageVerified = false;
+    try {
+      if (
+        typeof expectedOwnerSid !== "string" ||
+        !/^S-1-[0-59]-\d+(-\d+)+$/.test(expectedOwnerSid.trim())
+      ) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Invalid or missing expectedOwnerSid: '${expectedOwnerSid}' (must be a valid Windows SID format like 'S-1-5-21-...')`,
+          "SECRET_ACL_OWNER_SID_INVALID"
+        );
+      }
+
+      const aclResult = await this._deps.aclValidator.inspectDirectoryAcl(
+        this._identity.secretDirectoryPath
       );
-    }
 
-    const aclResult = await this._deps.aclValidator.inspectDirectoryAcl(
-      this._identity.secretDirectoryPath
-    );
+      if (!aclResult.exists || !aclResult.isDirectory) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret storage directory does not exist or is not a directory: '${aclResult.path}'`,
+          "SECRET_DIR_INVALID"
+        );
+      }
 
-    if (!aclResult.exists || !aclResult.isDirectory) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Secret storage directory does not exist or is not a directory: '${aclResult.path}'`,
-        "SECRET_DIR_INVALID"
+      if (aclResult.path !== this._identity.secretDirectoryPath) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret directory path mismatch: expected '${this._identity.secretDirectoryPath}', got '${aclResult.path}'`,
+          "SECRET_PATH_MISMATCH"
+        );
+      }
+
+      if (typeof aclResult.isReparsePoint !== "boolean" || typeof aclResult.isSymbolicLink !== "boolean") {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret storage directory ACL result is incomplete: isReparsePoint and isSymbolicLink must be explicit booleans`,
+          "SECRET_DIR_INCOMPLETE_RESULT"
+        );
+      }
+
+      if (aclResult.isReparsePoint || aclResult.isSymbolicLink) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret storage directory cannot be a symbolic link, junction or reparse point: '${aclResult.path}'`,
+          "SECRET_DIR_REPARSE_POINT_REJECTED"
+        );
+      }
+
+      if (
+        aclResult.targetPath !== undefined &&
+        aclResult.targetPath !== this._identity.secretDirectoryPath
+      ) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret directory target redirection detected: '${aclResult.targetPath}'`,
+          "SECRET_DIR_REDIRECTION_REJECTED"
+        );
+      }
+
+      if (aclResult.ownerSid !== expectedOwnerSid) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret directory owner SID mismatch: expected '${expectedOwnerSid}', got '${aclResult.ownerSid}'`,
+          "SECRET_ACL_OWNER_MISMATCH"
+        );
+      }
+
+      if (aclResult.unauthorizedGroupAccessDetected) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Unauthorized group access (e.g. Everyone, BUILTIN\\Users) detected on secret directory",
+          "SECRET_ACL_UNAUTHORIZED_GROUP"
+        );
+      }
+
+      if (!aclResult.isInheritanceDisabled) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Secret directory inheritance must be disabled",
+          "SECRET_ACL_INHERITANCE_NOT_DISABLED"
+        );
+      }
+
+      if (!aclResult.dockerServiceAccountAccessible) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Docker service account accessibility is explicitly false for secret directory",
+          "SECRET_ACL_DOCKER_INACCESSIBLE"
+        );
+      }
+
+      if (!aclResult.compliant) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret storage directory ACL is non-compliant: ${aclResult.diagnosticCode ?? "UNKNOWN_ACL_DEFECT"}`,
+          aclResult.diagnosticCode ?? "SECRET_ACL_VERIFICATION_FAILED"
+        );
+      }
+
+      // Individual secret file inspection (strictly mandatory, fail-closed if missing)
+      if (typeof this._deps.aclValidator.inspectFileAcl !== "function") {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "WindowsAclValidator must implement inspectFileAcl for individual secret file validation",
+          "SECRET_FILE_VALIDATOR_MISSING"
+        );
+      }
+
+      const fileAcl = await this._deps.aclValidator.inspectFileAcl(
+        this._identity.secretFilePath
       );
-    }
 
-    if (aclResult.path !== this._identity.secretDirectoryPath) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Secret directory path mismatch: expected '${this._identity.secretDirectoryPath}', got '${aclResult.path}'`,
-        "SECRET_PATH_MISMATCH"
-      );
-    }
+      if (!fileAcl.exists) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file does not exist: '${fileAcl.path}'`,
+          "SECRET_FILE_NOT_FOUND"
+        );
+      }
 
-    if (aclResult.ownerSid !== expectedOwnerSid) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Secret directory owner SID mismatch: expected '${expectedOwnerSid}', got '${aclResult.ownerSid}'`,
-        "SECRET_ACL_OWNER_MISMATCH"
-      );
-    }
+      if (fileAcl.isDirectory) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file path '${fileAcl.path}' is a directory, not a file`,
+          "SECRET_FILE_IS_DIRECTORY"
+        );
+      }
 
-    if (!aclResult.compliant) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        `Secret storage directory ACL is non-compliant: ${aclResult.diagnosticCode ?? "UNKNOWN_ACL_DEFECT"}`,
-        aclResult.diagnosticCode ?? "SECRET_ACL_VERIFICATION_FAILED"
-      );
-    }
+      if (fileAcl.path !== this._identity.secretFilePath) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file path mismatch: expected '${this._identity.secretFilePath}', got '${fileAcl.path}'`,
+          "SECRET_FILE_PATH_MISMATCH"
+        );
+      }
 
-    if (aclResult.unauthorizedGroupAccessDetected) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        "Unauthorized group access (e.g. Everyone, BUILTIN\\Users) detected on secret directory",
-        "SECRET_ACL_UNAUTHORIZED_GROUP"
-      );
-    }
+      if (typeof fileAcl.isReparsePoint !== "boolean" || typeof fileAcl.isSymbolicLink !== "boolean") {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file ACL result is incomplete: isReparsePoint and isSymbolicLink must be explicit booleans`,
+          "SECRET_FILE_INCOMPLETE_RESULT"
+        );
+      }
 
-    if (!aclResult.isInheritanceDisabled) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        "Secret directory inheritance must be disabled",
-        "SECRET_ACL_INHERITANCE_NOT_DISABLED"
-      );
-    }
+      if (fileAcl.isReparsePoint || fileAcl.isSymbolicLink) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file '${fileAcl.path}' cannot be a symbolic link or reparse point`,
+          "SECRET_FILE_REPARSE_POINT_REJECTED"
+        );
+      }
 
-    if (!aclResult.dockerServiceAccountAccessible) {
-      this._transition("startup_failed");
-      throw new DisposableDockerControllerError(
-        "Docker service account accessibility is explicitly false for secret directory",
-        "SECRET_ACL_DOCKER_INACCESSIBLE"
-      );
-    }
+      if (
+        fileAcl.targetPath !== undefined &&
+        fileAcl.targetPath !== this._identity.secretFilePath
+      ) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file target redirection detected: '${fileAcl.targetPath}'`,
+          "SECRET_FILE_REDIRECTION_REJECTED"
+        );
+      }
 
-    this._preflight.secretStorageVerified = true;
-    this._transition("secret_prepared");
+      if (fileAcl.ownerSid !== expectedOwnerSid) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file owner SID mismatch: expected '${expectedOwnerSid}', got '${fileAcl.ownerSid}'`,
+          "SECRET_FILE_OWNER_MISMATCH"
+        );
+      }
+
+      if (fileAcl.unauthorizedGroupAccessDetected) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Unauthorized group access detected on secret file",
+          "SECRET_FILE_UNAUTHORIZED_GROUP"
+        );
+      }
+
+      if (!fileAcl.isInheritanceDisabled) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Secret file inheritance must be disabled",
+          "SECRET_FILE_INHERITANCE_NOT_DISABLED"
+        );
+      }
+
+      if (!fileAcl.dockerServiceAccountAccessible) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          "Docker service account accessibility is explicitly false for secret file",
+          "SECRET_FILE_DOCKER_INACCESSIBLE"
+        );
+      }
+
+      if (!fileAcl.compliant) {
+        this._transition("startup_failed");
+        throw new DisposableDockerControllerError(
+          `Secret file ACL is non-compliant: ${fileAcl.diagnosticCode ?? "UNKNOWN_ACL_DEFECT"}`,
+          fileAcl.diagnosticCode ?? "SECRET_FILE_ACL_NON_COMPLIANT"
+        );
+      }
+
+      this._preflight.secretStorageVerified = true;
+      this._transition("secret_prepared");
+    } catch (err) {
+      this._preflight.secretStorageVerified = false;
+      if (canTransitionLifecycle(this._state, "startup_failed")) {
+        this._transition("startup_failed");
+      }
+      throw err;
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -689,8 +1074,8 @@ export class DisposableDockerController {
       );
     }
 
-    // Count semicolon statements for diagnostic auditing
-    const statementCount = bootstrapSql.split(";").map((s) => s.trim()).filter((s) => s.length > 0).length;
+    // Safely count discrete statements without delimiter confusion inside $$ blocks
+    const statementCount = countBootstrapSqlStatements(bootstrapSql);
 
     this._transition("database_ready");
     this._transition("schema_bootstrapped");
@@ -702,6 +1087,58 @@ export class DisposableDockerController {
       ddlStatementCount: statementCount,
       targetDatabase: EVIDENCE_TEST_ALLOWED_DATABASE,
     });
+  }
+
+  markDatabaseReady(): void {
+    if (this._state !== "inspection_validated") {
+      this._transition("startup_failed");
+      throw new DisposableDockerControllerError(
+        `markDatabaseReady cannot execute in state '${this._state}'`,
+        "ILLEGAL_LIFECYCLE_TRANSITION"
+      );
+    }
+    this._transition("database_ready");
+  }
+
+  markSchemaBootstrapped(): void {
+    if (this._state !== "database_ready") {
+      this._transition("startup_failed");
+      throw new DisposableDockerControllerError(
+        `markSchemaBootstrapped cannot execute in state '${this._state}'`,
+        "ILLEGAL_LIFECYCLE_TRANSITION"
+      );
+    }
+    this._transition("schema_bootstrapped");
+  }
+
+  markReadyForTests(): void {
+    if (this._state !== "schema_bootstrapped") {
+      this._transition("startup_failed");
+      throw new DisposableDockerControllerError(
+        `markReadyForTests cannot execute in state '${this._state}'`,
+        "ILLEGAL_LIFECYCLE_TRANSITION"
+      );
+    }
+    this._transition("ready_for_tests");
+  }
+
+  recordBootstrapFailure(error: Error, stage: string = "bootstrap_execution"): void {
+    if (this._state === "startup_failed" || this._state === "teardown_started") {
+      try {
+        this._deps.diagnostics?.onError(stage, error, this._identity.runId);
+      } catch {
+        // Diagnostic observer exceptions must not escape
+      }
+      return;
+    }
+    if (canTransitionLifecycle(this._state, "startup_failed")) {
+      this._transition("startup_failed");
+    }
+    try {
+      this._deps.diagnostics?.onError(stage, error, this._identity.runId);
+    } catch {
+      // Diagnostic observer exceptions must not escape
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -885,22 +1322,47 @@ export class DisposableDockerController {
       );
     }
 
-    const labels = existingVolume.labels ?? {};
-    if (
-      labels[EVIDENCE_TEST_DOCKER_LABEL_RUN_ID] !== this._identity.runId ||
-      labels[EVIDENCE_TEST_DOCKER_LABEL_MANAGED_BY] !== "buholex-test-harness"
-    ) {
+    const labels = existingVolume.labels;
+    if (!labels || typeof labels !== "object") {
       this._transition("teardown_failed");
       throw new DisposableDockerControllerError(
-        `Volume '${existingVolume.name}' lacks verified ownership labels (name-only volume rejected)`,
+        `Volume '${existingVolume.name}' lacks labels object; ownership cannot be verified`,
         "FOREIGN_VOLUME_REJECTED"
       );
     }
 
-    if (existingVolume.driver !== "local") {
+    const volumeRunId = labels[EVIDENCE_TEST_DOCKER_LABEL_RUN_ID];
+    const volumeManagedBy = labels[EVIDENCE_TEST_DOCKER_LABEL_MANAGED_BY];
+    const volumeTargetDb = labels[EVIDENCE_TEST_DOCKER_LABEL_TARGET_DB];
+
+    if (!volumeRunId || volumeRunId !== this._identity.runId) {
       this._transition("teardown_failed");
       throw new DisposableDockerControllerError(
-        `Volume '${existingVolume.name}' has unexpected driver '${existingVolume.driver}' (expected 'local')`,
+        `Volume '${existingVolume.name}' run_id label mismatch: expected '${this._identity.runId}', got '${volumeRunId ?? "none"}'`,
+        "FOREIGN_VOLUME_REJECTED"
+      );
+    }
+
+    if (!volumeManagedBy || volumeManagedBy !== "buholex-test-harness") {
+      this._transition("teardown_failed");
+      throw new DisposableDockerControllerError(
+        `Volume '${existingVolume.name}' managed_by label mismatch: expected 'buholex-test-harness', got '${volumeManagedBy ?? "none"}'`,
+        "FOREIGN_VOLUME_REJECTED"
+      );
+    }
+
+    if (!volumeTargetDb || volumeTargetDb !== this._identity.targetDatabase) {
+      this._transition("teardown_failed");
+      throw new DisposableDockerControllerError(
+        `Volume '${existingVolume.name}' target_database label mismatch: expected '${this._identity.targetDatabase}', got '${volumeTargetDb ?? "none"}'`,
+        "FOREIGN_VOLUME_REJECTED"
+      );
+    }
+
+    if (!existingVolume.driver || existingVolume.driver !== "local") {
+      this._transition("teardown_failed");
+      throw new DisposableDockerControllerError(
+        `Volume '${existingVolume.name}' has unexpected driver '${existingVolume.driver ?? "none"}' (expected 'local')`,
         "FOREIGN_VOLUME_REJECTED"
       );
     }
