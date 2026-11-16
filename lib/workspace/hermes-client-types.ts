@@ -53,6 +53,16 @@ export type CreateConversationScopeInput =
   | { readonly scopeKind: "general"; readonly projectId?: null | undefined }
   | { readonly scopeKind?: "project" | undefined; readonly projectId: string };
 
+import type {
+  JurisprudenceEvidenceMatchStatus,
+  WorkspaceAssistantJurisprudenceEvidenceDto,
+} from "./workspace-jurisprudence-reconciliation";
+
+export type {
+  JurisprudenceEvidenceMatchStatus,
+  WorkspaceAssistantJurisprudenceEvidenceDto,
+};
+
 export interface WorkspaceAssistantCitationDto {
   readonly title: string;
   readonly documentNumber?: string | undefined;
@@ -60,6 +70,8 @@ export interface WorkspaceAssistantCitationDto {
   readonly source?: string | undefined;
   readonly url?: string | undefined;
   readonly excerpt?: string | undefined;
+  readonly evidenceMatchStatus?: JurisprudenceEvidenceMatchStatus | undefined;
+  readonly provenance?: WorkspaceAssistantJurisprudenceEvidenceDto | undefined;
 }
 
 export interface WorkspaceAssistantResponseContentDto {

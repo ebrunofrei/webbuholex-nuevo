@@ -18,6 +18,7 @@ import {
 import {
   workspaceAssistantResponseContentSchema,
   type WorkspaceAssistantResponseContent,
+  type WorkspaceAssistantCitation,
   WORKSPACE_ASSISTANT_ENVELOPE_FORMAT,
   CURRENT_WORKSPACE_ASSISTANT_ENVELOPE_VERSION,
   workspaceAssistantPayloadEnvelopeSchema,
@@ -28,6 +29,7 @@ import {
 
 export {
   type WorkspaceAssistantResponseContent,
+  type WorkspaceAssistantCitation,
   WORKSPACE_ASSISTANT_ENVELOPE_FORMAT,
   CURRENT_WORKSPACE_ASSISTANT_ENVELOPE_VERSION,
   workspaceAssistantPayloadEnvelopeSchema,
@@ -35,6 +37,52 @@ export {
   WorkspaceAssistantPayloadParsingError,
   serializeWorkspaceAssistantEnvelope,
 };
+import type {
+  ReconciledWorkspaceAssistantCitation,
+  JurisprudenceEvidenceMatchStatus,
+  WorkspaceAssistantJurisprudenceEvidenceDto,
+} from "./workspace-jurisprudence-reconciliation";
+
+export type {
+  ReconciledWorkspaceAssistantCitation,
+  JurisprudenceEvidenceMatchStatus,
+  WorkspaceAssistantJurisprudenceEvidenceDto,
+};
+
+/**
+ * Extensible, non-mutating orchestrator citation projection.
+ * Aditively supports both raw/historical citations and reconciled provenance citations.
+ */
+export interface WorkspaceOrchestratorAssistantCitation {
+  readonly title: string;
+  readonly documentNumber?: string | undefined;
+  readonly year?: number | undefined;
+  readonly source?: string | undefined;
+  readonly url?: string | undefined;
+  readonly excerpt?: string | undefined;
+  readonly evidenceMatchStatus?: JurisprudenceEvidenceMatchStatus | undefined;
+  readonly provenance?: WorkspaceAssistantJurisprudenceEvidenceDto | undefined;
+}
+
+export type WorkspaceOrchestratorCitation =
+  | WorkspaceAssistantCitation
+  | ReconciledWorkspaceAssistantCitation;
+
+/**
+ * Enriched assistant response content returned at the orchestrator boundary.
+ * Aditively compatible with WorkspaceAssistantResponseContent while accommodating
+ * reconciled citations with authentic provenance metadata.
+ */
+export interface WorkspaceOrchestratorResponseContent {
+  readonly assistantText: string;
+  readonly providerModel?: WorkspaceAssistantResponseContent["providerModel"];
+  readonly usage?: WorkspaceAssistantResponseContent["usage"];
+  readonly citations: readonly WorkspaceOrchestratorAssistantCitation[];
+  readonly technicalMetadata?: WorkspaceAssistantResponseContent["technicalMetadata"];
+}
+
+export type WorkspaceEnrichedAssistantResponseContent =
+  WorkspaceOrchestratorResponseContent;
 import { workspaceConversationInputSchema } from "./workspace-conversation-types";
 
 export const WORKSPACE_ORCHESTRATOR_STATUS_FLAGS = {
@@ -167,7 +215,7 @@ export type WorkspaceConversationOrchestratorResult =
       readonly assistantMessageId: string;
       readonly userTurnSequence: number;
       readonly assistantTurnSequence: number;
-      readonly response: WorkspaceAssistantResponseContent;
+      readonly response: WorkspaceOrchestratorResponseContent;
       readonly quotaStatus: "committed";
       readonly isReplay: boolean;
       readonly completedAt: Date;

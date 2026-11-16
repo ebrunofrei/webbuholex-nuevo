@@ -51,7 +51,11 @@ import {
   WorkspaceConversationContextError,
   parsePersistedAssistantPayload,
   type WorkspaceAssistantResponseContent,
+  type WorkspaceOrchestratorResponseContent,
 } from "./workspace-conversation-orchestrator-types";
+import {
+  reconcileCitationsWithEvidence,
+} from "./workspace-jurisprudence-reconciliation";
 import {
   WorkspaceConversationOwnershipError,
   WorkspaceConversationIdempotencyConflictError,
@@ -983,6 +987,19 @@ export class PostgresWorkspaceConversationOrchestrator {
     }
 
     if (tx3Res.kind === "finalized") {
+      const rawCitations = tx3Res.normalizedResponse.citations;
+      const reconciledCitations = Array.isArray(rawCitations)
+        ? reconcileCitationsWithEvidence(
+          rawCitations,
+          retrievedEvidence ?? []
+        )
+        : rawCitations;
+
+      const enrichedResponse: WorkspaceOrchestratorResponseContent = {
+        ...tx3Res.normalizedResponse,
+        citations: reconciledCitations,
+      };
+
       return {
         kind: "completed_success",
         operationId: tx3Res.operationId,
@@ -992,7 +1009,7 @@ export class PostgresWorkspaceConversationOrchestrator {
         assistantMessageId: tx3Res.messageId,
         userTurnSequence: tx1Res.turnSequence,
         assistantTurnSequence: tx3Res.turnSequence,
-        response: tx3Res.normalizedResponse,
+        response: enrichedResponse,
         quotaStatus: "committed",
         isReplay: false,
         completedAt: tx3Res.completedAt,
