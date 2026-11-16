@@ -14,7 +14,7 @@
  * - PHYSICAL DATABASE ASSERTIONS (Requires live DB in P1B): PHYS-01, PHYS-02, PHYS-04, PHYS-05,
  *   PHYS-06, PHYS-07, PHYS-08, PHYS-09, PHYS-10, PHYS-17, PHYS-18
  * - IN-MEMORY / LOGICAL ASSERTIONS: PHYS-13, PHYS-14, PHYS-20
- * - PARTIAL ASSERTIONS (Skipped in P1A): PHYS-03, PHYS-11, PHYS-12, PHYS-19
+ * - PARTIAL ASSERTIONS (Skipped in P1A): PHYS-03, PHYS-03b, PHYS-11, PHYS-12, PHYS-19
  * - PLACEHOLDER ASSERTIONS (Skipped in P1A): PHYS-15, PHYS-16
  */
 
@@ -22,6 +22,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { sql } from "drizzle-orm";
 import {
   closeJurisprudenceEvidenceClientForTesting,
+  createJurisprudenceEvidenceDatabaseClient,
   getJurisprudenceEvidenceDatabase,
   getJurisprudenceEvidenceDatabaseClientBundle,
   getJurisprudencePublicReadDatabase,
@@ -30,6 +31,7 @@ import { readJurisprudenceEvidenceDatabaseConfig } from "@/database/config";
 import { withJurisprudencePublicReadRole } from "@/database/roles";
 import {
   JurisprudenceEvidencePoolGuard,
+  getDefaultJurisprudenceEvidencePoolGuard,
   resetJurisprudenceEvidencePoolGuardForTesting,
 } from "@/lib/jurisprudence/jurisprudence-evidence-pool-guard";
 import { PostgresJurisprudencePublicEvidenceAdapter } from "@/lib/jurisprudence/postgres-jurisprudence-public-evidence-adapter";
@@ -143,21 +145,47 @@ describe.skipIf(!IS_PHYSICAL_EXECUTION_AUTHORIZED)(
       }
     });
 
-    // PHYS-03: [PARTIAL ASSERTION - SKIPPED IN P1A-R2]
-    // Incomplete: Fast query execution does not reliably trigger driver timeout cancellation without slow query/pg_sleep
-    it.skip("PHYS-03: [PARTIAL ASSERTION - SKIPPED] SQL statement timeout cancels query and reports evidence_statement_timeout", async () => {
-      const repo = new PostgresJurisprudencePublicReadRepository({
-        statementTimeoutMs: 10, // 10ms aggressive timeout
-      });
-      const adapter = new PostgresJurisprudencePublicEvidenceAdapter({ repository: repo });
+    // PHYS-03: [PARTIAL ASSERTION - SKIPPED / PHYSICAL_PENDING_DOCKER_PG17_STATEMENT_TIMEOUT]
+    // Prepared for P1B: Verifies demonstrable slow query timeout cancellation (pg_sleep(2)),
+    // assertion of PostgreSQL SQLSTATE 57014 (query_canceled), and subsequent connection recovery.
+    it.skip("PHYS-03: [PARTIAL ASSERTION - SKIPPED] SQL statement timeout cancels slow query and connection recovers cleanly", async () => {
+      const db = getJurisprudenceEvidenceDatabase();
 
-      const outcome = await adapter.searchEvidence({
-        text: "prueba",
-      });
-
-      if (outcome.status === "read_unavailable") {
-        expect(["evidence_statement_timeout", "evidence_read_unavailable"]).toContain(outcome.cause);
+      // 1. Physical level verification: slow query triggers SQLSTATE 57014 (query_canceled)
+      let caughtError: unknown;
+      try {
+        await withJurisprudencePublicReadRole(
+          db,
+          async (tx) => {
+            // Deliberate 2000ms sleep under a 50ms statement_timeout
+            await tx.execute(sql`SELECT pg_sleep(2)`);
+          },
+          { statementTimeoutMs: 50 }
+        );
+      } catch (err) {
+        caughtError = err;
       }
+
+      expect(caughtError).toBeDefined();
+      const inspection = inspectDriverErrorStructure(caughtError);
+      expect(inspection.outerErrorCode === "57014" || inspection.causeCode === "57014").toBe(true);
+
+      // 2. Connection recovery verification: connection remains reusable after cancellation
+      const healthCheck = await withJurisprudencePublicReadRole(db, async (tx) => {
+        const rows = await tx.execute<{ ok: number }>(sql`SELECT 1 AS ok`);
+        return rows[0]?.ok;
+      });
+      expect(healthCheck).toBe(1);
+    });
+
+    // PHYS-03b: [PARTIAL ASSERTION - SKIPPED / PHYSICAL_PENDING_ADAPTER_TIMEOUT_MAPPING]
+    // Adapter mapping of physical SQL statement timeout to evidence_statement_timeout.
+    // NOTE: A normal search query against published_records completes in sub-millisecond and does NOT
+    // reliably trigger a statement timeout. Physical end-to-end verification through the adapter requires
+    // either table volume saturation in Docker PG17 or a repository query-delay hook.
+    it.skip("PHYS-03b: [PARTIAL ASSERTION - SKIPPED] Adapter maps physical SQL statement timeout to evidence_statement_timeout", async () => {
+      // Pending physical test harness capability to inject deterministic delay into repository search query.
+      // Verified offline via pool/driver error mapping in unit tests.
     });
 
     // PHYS-04: [PHYSICAL TRANSACTION ROLLBACK ASSERTION]
@@ -293,20 +321,57 @@ describe.skipIf(!IS_PHYSICAL_EXECUTION_AUTHORIZED)(
       ).toBe(true);
     });
 
-    // PHYS-11: [PARTIAL ASSERTION - SKIPPED IN P1A-R2]
-    // Incomplete: Checks object reference disparity; physical verification requires independent backend PID tracking
-    it.skip("PHYS-11: [PARTIAL ASSERTION - SKIPPED] Evidence pool is structurally isolated from web read pool", () => {
+    // PHYS-11: [PARTIAL ASSERTION - SKIPPED / PHYSICAL_PENDING_POOL_ISOLATION_VERIFICATION]
+    // Prepared for P1B: Verifies structural pool isolation between evidence pool and web read pool.
+    // NOTE ON TRANSACTION POOLERS (PgBouncer / Supabase):
+    // Comparing pg_backend_pid() alone does NOT prove pool isolation because a transaction pooler
+    // reassigns server backend PIDs dynamically per transaction; two distinct pools may acquire
+    // the same PID in successive turns, or the same pool may use different PIDs.
+    // Structural isolation is verified via distinct client bundles, isolated configuration,
+    // dedicated connection limits (maxConnections = 1), and non-interfering concurrency.
+    it.skip("PHYS-11: [PARTIAL ASSERTION - SKIPPED] Evidence pool is structurally isolated from web read pool", async () => {
       const evidenceBundle = getJurisprudenceEvidenceDatabaseClientBundle();
       const webDb = getJurisprudencePublicReadDatabase();
 
+      // 1. Structural isolation: distinct Drizzle client and postgres-js instances
       expect(evidenceBundle.db).not.toBe(webDb);
+
+      // 2. Configuration isolation: evidence client enforces dedicated pool bounding
+      const evidenceConfig = readJurisprudenceEvidenceDatabaseConfig();
+      expect(evidenceConfig.maxConnections).toBe(1);
+      expect(evidenceConfig.prepare).toBe(false);
+
+      // 3. Non-interfering concurrency: executing query on evidence pool does not block web read pool
+      const [evidenceResult, webResult] = await Promise.all([
+        evidenceBundle.db.execute<{ ok: number }>(sql`SELECT 1 AS ok`),
+        webDb.execute<{ ok: number }>(sql`SELECT 1 AS ok`),
+      ]);
+      expect(evidenceResult[0]?.ok).toBe(1);
+      expect(webResult[0]?.ok).toBe(1);
+
+      // 4. Backend PID inspection (informative with transaction pooler awareness)
+      const evidencePidRows = await evidenceBundle.db.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const webPidRows = await webDb.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      expect(evidencePidRows[0]?.pid).toBeDefined();
+      expect(webPidRows[0]?.pid).toBeDefined();
     });
 
-    // PHYS-12: [PARTIAL ASSERTION - SKIPPED IN P1A-R2]
-    // Incomplete: Static check on maxConnections; physical verification requires multi-connection pool saturation test
-    it.skip("PHYS-12: [PARTIAL ASSERTION - SKIPPED] Evidence database client config specifies maxConnections = 1", () => {
+    // PHYS-12: [CONFIGURATION_VERIFIED / PHYSICAL_PENDING_CLIENT_CONNECTION_SATURATION]
+    // Validates client configuration parameters ensuring maxConnections = 1, prepare = false, connectTimeout = 5.
+    // NOTE ON PHYSICAL VERIFICATION:
+    // A simple query to pg_stat_activity filtering by usename is NOT conclusive proof of client maxConnections
+    // because other processes (test runner, pg_stat_activity itself) share the user, and Transaction Poolers
+    // decouple client sockets from backend PostgreSQL connections. Physical verification requires controlled
+    // client-level saturation testing (e.g., launching parallel queries on the bundle and verifying queueing).
+    it.skip("PHYS-12: [CONFIGURATION_VERIFIED / PHYSICAL_PENDING] Evidence database client config specifies maxConnections = 1", () => {
+      // 1. CONFIGURATION_VERIFIED: In-memory config verification
       const config = readJurisprudenceEvidenceDatabaseConfig();
       expect(config.maxConnections).toBe(1);
+      expect(config.prepare).toBe(false);
+      expect(config.connectTimeoutSeconds).toBe(5);
+
+      // 2. PHYSICAL_PENDING_CLIENT_CONNECTION_SATURATION:
+      // Controlled physical saturation test to be executed in P1B with client-tagged connections.
     });
 
     // PHYS-13: [IN-MEMORY POOL GUARD ASSERTION]
@@ -350,18 +415,55 @@ describe.skipIf(!IS_PHYSICAL_EXECUTION_AUTHORIZED)(
       expect(duringWorkSlotAvailable).toBe(false);
     });
 
-    // PHYS-15: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED IN P1A-R2]
-    // Incomplete: Adapter constructor assertion only; physical socket refusal test to closed port not yet wired
+    // PHYS-15: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED / PHYSICAL_PENDING_DEAD_ENDPOINT_CLEANUP]
+    // Prepared for P1B: Points client to an invalid local port (59999) and verifies fail-closed mapping
+    // to evidence_connection_timeout.
+    // Controlled lifecycle: client bundle is instantiated ONCE outside the callback and cleanly closed
+    // in a finally block via await deadBundle.sql.end({ timeout: 1 }) to eliminate socket leaks.
     it.skip("PHYS-15: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED] Connection refusal to dead endpoint returns read_unavailable", async () => {
-      const deadAdapter = new PostgresJurisprudencePublicEvidenceAdapter();
-      expect(deadAdapter).toBeDefined();
+      const deadBundle = createJurisprudenceEvidenceDatabaseClient({
+        url: "postgresql://postgres:postgres@127.0.0.1:59999/dead_test_db",
+        maxConnections: 1,
+        idleTimeoutSeconds: 5,
+        connectTimeoutSeconds: 1,
+        prepare: false,
+      });
+
+      try {
+        const deadAdapter = new PostgresJurisprudencePublicEvidenceAdapter({
+          repository: new PostgresJurisprudencePublicReadRepository({
+            getReadDatabase: () => deadBundle.db,
+          }),
+        });
+
+        const outcome = await deadAdapter.searchEvidence({ text: "test_dead_endpoint_refusal" });
+        expect(outcome.status).toBe("read_unavailable");
+        if (outcome.status === "read_unavailable") {
+          expect(["evidence_connection_timeout", "evidence_read_unavailable"]).toContain(outcome.cause);
+        }
+      } finally {
+        await deadBundle.sql.end({ timeout: 1 });
+      }
     });
 
-    // PHYS-16: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED IN P1A-R2]
-    // Incomplete: Adapter constructor assertion only; mid-query signal interruption not yet wired
+    // PHYS-16: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED / BLOCKED_BY_CANCELLATION_CAPABILITY]
+    // CANCELLATION CAPABILITY GAP:
+    // No physical query cancellation test is currently implemented or runnable because neither the adapter
+    // nor the repository exposes an AbortSignal or cancellation capability.
+    // Asserting that an initially empty semaphore has activeSlots === 0 does NOT constitute proof of cancellation cleanup.
+    // Under no circumstances should Promise.race be used as a substitute for true driver-level query cancellation.
+    // Structured outline for when AbortSignal capability is introduced in subsequent phases:
     it.skip("PHYS-16: [PLACEHOLDER / NOT IMPLEMENTED - SKIPPED] Interrupted or aborted queries clean up gracefully", async () => {
-      const abortableAdapter = new PostgresJurisprudencePublicEvidenceAdapter();
-      expect(abortableAdapter).toBeDefined();
+      const guard = getDefaultJurisprudenceEvidencePoolGuard();
+      expect(guard.state.activeSlots).toBe(0);
+      expect(guard.state.waitingCount).toBe(0);
+
+      // P1B Cancellation Flow Structure (when cancellation capability is supported):
+      // 1. Acquire pool slot and initiate long-running query with AbortSignal
+      // 2. Trigger client-side abort signal
+      // 3. Await query rejection with cancellation error
+      // 4. Assert pool guard immediately releases slot: guard.state.activeSlots === 0
+      // 5. Assert underlying connection is uncorrupted and accepts subsequent queries
     });
 
     // PHYS-17: [PHYSICAL ERROR RECOVERY ASSERTION]
@@ -386,24 +488,40 @@ describe.skipIf(!IS_PHYSICAL_EXECUTION_AUTHORIZED)(
       await expect(closeJurisprudenceEvidenceClientForTesting()).resolves.toBeUndefined();
     });
 
-    // PHYS-19: [PARTIAL ASSERTION - SKIPPED IN P1A-R2]
-    // Incomplete: Asserts row defined only; requires numeric assertion on restored statement_timeout
+    // PHYS-19: [PARTIAL ASSERTION - SKIPPED / PHYSICAL_PENDING_TRANSACTION_SCOPED_TIMEOUT_RESTORATION]
+    // Prepared for P1B: Verifies that statement_timeout applied via withJurisprudencePublicReadRole
+    // is strictly transaction-scoped (SET LOCAL) and does not leak to the session.
+    // SEPARATION OF CONCERNS:
+    // 1. Helper-Applied Configuration: withJurisprudencePublicReadRole applies SET LOCAL statement_timeout inside the tx.
+    // 2. Transactional Isolation: inside the transaction, SHOW statement_timeout reports the test value (1234ms).
+    // 3. Basal Restoration: outside the transaction, direct session query on bundle.sql confirms timeout returned to baseline.
+    // NOTE ON TRANSACTION POOLERS (PgBouncer transaction mode):
+    // Across transactions, PgBouncer reassigns backend PIDs dynamically; testing restoration across separate transactions
+    // does not guarantee testing the same physical backend unless the connection is pinned (Direct/Session mode).
+    // Conclusive verification requires a controlled direct connection backend.
     it.skip("PHYS-19: [PARTIAL ASSERTION - SKIPPED] SET LOCAL statement_timeout does not leak to subsequent transactions", async () => {
-      const db = getJurisprudenceEvidenceDatabase();
+      const bundle = getJurisprudenceEvidenceDatabaseClientBundle();
 
+      // 1. Read dynamic baseline statement_timeout on the session outside the transaction helper
+      const sessionBaselineRows = await bundle.sql<{ setting: string }[]>`SHOW statement_timeout`;
+      const baselineTimeout = sessionBaselineRows[0]?.setting ?? "";
+      expect(baselineTimeout).toBeDefined();
+
+      // 2. Helper & transactional isolation: verify SET LOCAL applies strictly within helper tx
+      const testTimeoutMs = 1234;
       await withJurisprudencePublicReadRole(
-        db,
+        bundle.db,
         async (tx) => {
-          const rows = await tx.execute(sql`SHOW statement_timeout`);
-          expect(rows[0]).toBeDefined();
+          const rows = await tx.execute<{ setting: string }>(sql`SHOW statement_timeout`);
+          expect(rows[0]?.setting).toBe(`${testTimeoutMs}ms`);
         },
-        { statementTimeoutMs: 2500 }
+        { statementTimeoutMs: testTimeoutMs }
       );
 
-      await withJurisprudencePublicReadRole(db, async (tx) => {
-        const rows = await tx.execute(sql`SHOW statement_timeout`);
-        expect(rows[0]).toBeDefined();
-      });
+      // 3. Basal restoration: direct session query on bundle.sql confirms session timeout returned to baseline
+      const postSessionRows = await bundle.sql<{ setting: string }[]>`SHOW statement_timeout`;
+      expect(postSessionRows[0]?.setting).toBe(baselineTimeout);
+      expect(postSessionRows[0]?.setting).not.toBe(`${testTimeoutMs}ms`);
     });
 
     // PHYS-20: [IN-MEMORY RUNTIME ACTIVATION BLOCKED ASSERTION]
