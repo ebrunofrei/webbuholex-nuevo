@@ -218,6 +218,8 @@
   flex-direction: column;
   gap: 0.35rem;
   font-size: 0.825rem;
+  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .citationTitle {

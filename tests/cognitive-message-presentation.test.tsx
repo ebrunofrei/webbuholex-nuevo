@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
@@ -127,14 +127,14 @@ Pasos del procedimiento:
 });
 
 describe("EVII-04-COGNITIVE-UI-01A: Cognitive Message Presentation & Honesty", () => {
-  it("renders MisharuDeep identity and safe legal orientation response", () => {
+  it("C1 & C8: renders MisharuDeep identity and safe legal orientation response without citation box when citations is empty", () => {
     const response: WorkspaceAssistantResponseContentDto = {
       assistantText: "Orientación jurídica preliminar sobre plazos prescriptorios.",
       providerModel: { provider: "hermes-engine", model: "hermes-pro-v1" },
       citations: [],
     };
 
-    render(
+    const { container } = render(
       <CognitiveMessageCard
         turnSequence={2}
         response={response}
@@ -147,27 +147,31 @@ describe("EVII-04-COGNITIVE-UI-01A: Cognitive Message Presentation & Honesty", (
       screen.getByText("Orientación jurídica preliminar sobre plazos prescriptorios.")
     ).toBeInTheDocument();
     expect(screen.getByText(/Modelo: hermes-engine \/ hermes-pro-v1/)).toBeInTheDocument();
+
+    // C1: Absence of citations produces zero citation box or headers
+    expect(screen.queryByText(/Referencias citadas/i)).not.toBeInTheDocument();
+    expect(container.querySelector(".citationsBox")).not.toBeInTheDocument();
   });
 
-  it("displays neutral provenance notice for citations and rejects unsafe citation URLs", () => {
+  it("C2, C6, C7, C9: displays neutral provenance notice for citations, handles safe/unsafe URLs, and rejects fabricated verification labels", () => {
     const response: WorkspaceAssistantResponseContentDto = {
       assistantText: "Análisis con citas recuperadas.",
       citations: [
         {
-          title: "Casación N° 1234-2021-Lima",
-          documentNumber: "1234-2021",
-          year: 2021,
-          source: "Corte Suprema",
-          url: "https://jurisprudencia.pj.gob.pe/cas-1234",
-          excerpt: "La prescripción no corre contra quien no puede ejercer la acción.",
+          title: "Resolución ficticia de prueba UI 1",
+          documentNumber: "TEST-EXP-001",
+          year: 2024,
+          source: "Fuente de prueba sintética",
+          url: "https://example.test/jurisprudencia-sintetica-001",
+          excerpt: "Texto ficticio de prueba sobre plazos prescriptorios.",
         },
         {
-          title: "Cita con enlace inseguro",
-          documentNumber: "UNSAFE-001",
-          year: 2022,
-          source: "Fuente no confiable",
+          title: "Resolución ficticia con URL insegura",
+          documentNumber: "TEST-EXP-002",
+          year: 2024,
+          source: "Fuente de prueba sintética",
           url: "javascript:alert('pwned')",
-          excerpt: "Texto con URL maliciosa.",
+          excerpt: "Texto con esquema javascript inseguro.",
         },
       ],
     };
@@ -179,31 +183,165 @@ describe("EVII-04-COGNITIVE-UI-01A: Cognitive Message Presentation & Honesty", (
       />
     );
 
-    // Provenance honesty requirement V:
+    // Provenance honesty requirement (C2):
     expect(
       screen.getByText("Referencia citada por el asistente; no cotejada con una fuente primaria.")
     ).toBeInTheDocument();
 
-    // Heading honesty requirement II:
+    // Heading honesty requirement:
     expect(
       screen.getByText("Referencias citadas por el asistente (2)")
     ).toBeInTheDocument();
 
-    // Check safe citation link
+    // Check safe citation link (C7)
     const safeLink = screen.getByRole("link", { name: /Abrir enlace de referencia/i });
-    expect(safeLink).toHaveAttribute("href", "https://jurisprudencia.pj.gob.pe/cas-1234");
+    expect(safeLink).toHaveAttribute("href", "https://example.test/jurisprudencia-sintetica-001");
     expect(safeLink).toHaveAttribute("target", "_blank");
     expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
 
-    // Unsafe URL must NOT render an anchor
+    // Unsafe URL must NOT render an anchor (C6)
     const allLinks = screen.getAllByRole("link");
     expect(allLinks.length).toBe(1); // Only the safe link exists
-    expect(screen.getByText("Cita con enlace inseguro")).toBeInTheDocument();
+    expect(screen.getByText("Resolución ficticia con URL insegura")).toBeInTheDocument();
 
-    // Must NOT contain fabricated verification badges
+    // Must NOT contain fabricated verification badges (C9)
     expect(screen.queryByText("VERIFIED")).not.toBeInTheDocument();
     expect(screen.queryByText("OFFICIAL SOURCE VERIFIED")).not.toBeInTheDocument();
     expect(screen.queryByText("GROUNDING PASSED")).not.toBeInTheDocument();
+  });
+
+  it("C3: preserves exact chronological and array ordering of multiple synthetic citations", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta con múltiples referencias sintéticas ordenadas.",
+      citations: [
+        {
+          title: "Resolución ficticia de prueba UI — Primera",
+          documentNumber: "TEST-ORD-001",
+          year: 2021,
+          source: "Fuente Sintética A",
+        },
+        {
+          title: "Resolución ficticia de prueba UI — Segunda",
+          documentNumber: "TEST-ORD-002",
+          year: 2022,
+          source: "Fuente Sintética B",
+        },
+        {
+          title: "Resolución ficticia de prueba UI — Tercera",
+          documentNumber: "TEST-ORD-003",
+          year: 2023,
+          source: "Fuente Sintética C",
+        },
+      ],
+    };
+
+    render(
+      <CognitiveMessageCard
+        turnSequence={2}
+        response={response}
+      />
+    );
+
+    const titles = screen.getAllByText(/Resolución ficticia de prueba UI —/i);
+    expect(titles).toHaveLength(3);
+    expect(titles[0]).toHaveTextContent("Resolución ficticia de prueba UI — Primera");
+    expect(titles[1]).toHaveTextContent("Resolución ficticia de prueba UI — Segunda");
+    expect(titles[2]).toHaveTextContent("Resolución ficticia de prueba UI — Tercera");
+  });
+
+  it("C4: incomplete synthetic citation data does not fabricate missing fields or labels", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta con cita mínima.",
+      citations: [
+        {
+          title: "Resolución ficticia de prueba UI — Datos Mínimos",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <CognitiveMessageCard
+        turnSequence={2}
+        response={response}
+      />
+    );
+
+    expect(screen.getByText("Resolución ficticia de prueba UI — Datos Mínimos")).toBeInTheDocument();
+
+    // Verify absence of fabricated or undefined labels
+    expect(screen.queryByText(/Doc:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Año:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Fuente:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/undefined/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/null/i)).not.toBeInTheDocument();
+
+    // Neither blockquote nor links are rendered
+    expect(container.querySelectorAll("blockquote").length).toBe(0);
+    expect(container.querySelectorAll("a").length).toBe(0);
+  });
+
+  it("C5: handles extensive synthetic excerpts and long titles safely without breaking presentation", () => {
+    const longTitle = "Resolución ficticia de prueba UI con título deliberadamente extenso que contiene múltiples cláusulas y descriptores para verificar la capacidad de ajuste visual sin desbordamiento";
+    const longExcerpt = "Este es un extracto simulado extenso que supera deliberadamente los quinientos caracteres para auditar que el contenedor blockquote mantenga su estructura tipográfica, sangría izquierda distintiva, bordes visuales y legibilidad en pantallas reducidas sin desbordar el flujo flex de la tarjeta cognitiva ni truncar indebidamente caracteres tipográficos legales indispensables para el análisis jurídico preliminar emitido por el modelo en modo de desarrollo controlado y reproducible.".repeat(3);
+
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación con extracto extenso.",
+      citations: [
+        {
+          title: longTitle,
+          documentNumber: "TEST-LONG-001",
+          year: 2024,
+          source: "Fuente de Prueba Extendida",
+          excerpt: longExcerpt,
+          url: "https://example.test/long-excerpt",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <CognitiveMessageCard
+        turnSequence={6}
+        response={response}
+      />
+    );
+
+    expect(screen.getByText(longTitle)).toBeInTheDocument();
+    const excerptEl = container.querySelector("blockquote");
+    expect(excerptEl).toBeInTheDocument();
+    expect(excerptEl?.textContent).toContain("Este es un extracto simulado extenso");
+
+    // Link is safe
+    const link = screen.getByRole("link", { name: /Abrir enlace de referencia/i });
+    expect(link).toHaveAttribute("href", "https://example.test/long-excerpt");
+  });
+
+  it("C6: rejects data: and file: URLs alongside javascript: schemes", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta con URLs maliciosas variadas.",
+      citations: [
+        {
+          title: "Resolución ficticia con Data URL",
+          url: "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+        },
+        {
+          title: "Resolución ficticia con File URL",
+          url: "file:///etc/passwd",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <CognitiveMessageCard
+        turnSequence={2}
+        response={response}
+      />
+    );
+
+    expect(screen.getByText("Resolución ficticia con Data URL")).toBeInTheDocument();
+    expect(screen.getByText("Resolución ficticia con File URL")).toBeInTheDocument();
+
+    // None should render an anchor tag
+    expect(container.querySelectorAll("a").length).toBe(0);
   });
 
   it("displays visible development simulation label when technicalMetadata.simulated is true", () => {
@@ -778,6 +916,10 @@ describe("EVII-04-COGNITIVE-UI-01A: Assistant Interface Integration with Starter
     const generalTab = screen.getByRole("tab", { name: "General" });
     fireEvent.click(generalTab);
 
+    // Confirm discarding draft in the protection dialog to execute scope change
+    const discardBtn = screen.getByRole("button", { name: /Descartar y cambiar/i });
+    fireEvent.click(discardBtn);
+
     // Draft must be immediately cleared to prevent cross-scope leakage
     expect(textarea).toHaveValue("");
 
@@ -1080,5 +1222,258 @@ describe("EVII-04-COGNITIVE-UI-01A: Assistant Interface Integration with Starter
 
     // 10. Assert that no second logical operation is generated through key rotation
     expect(capturedKeys).toEqual([originalKey, originalKey]);
+  });
+
+  it("C10: user messages never acquire assistant cognitive or citation evidence components", async () => {
+    const mockFetch = vi.fn((url: string | URL | Request) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith("/api/workspace/projects")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "p-1",
+                  name: "Proyecto C10",
+                  description: "Test",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-1")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-user-test",
+                  projectId: "p-1",
+                  scopeKind: "project",
+                  lastTurnSequence: 2,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:05:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      if (urlStr.startsWith("/api/workspace/conversations/c-user-test/messages")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "u-1",
+                  turnSequence: 1,
+                  messageRole: "user",
+                  content: "Consulta jurídica planteada por el usuario.",
+                  createdAt: "2026-10-30T10:00:00Z",
+                },
+                {
+                  id: "a-1",
+                  turnSequence: 2,
+                  messageRole: "assistant",
+                  content: "Orientación emitida por MisharuDeep.",
+                  response: {
+                    assistantText: "Orientación emitida por MisharuDeep.",
+                    citations: [
+                      {
+                        title: "Resolución ficticia de prueba UI",
+                        documentNumber: "TEST-EXP-001",
+                        year: 2024,
+                        source: "Fuente de prueba sintética",
+                      },
+                    ],
+                  },
+                  createdAt: "2026-10-30T10:01:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unhandled URL: ${urlStr}`));
+    });
+
+    global.fetch = mockFetch;
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-user-test");
+    render(<HermesAssistantInterface />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Consulta jurídica planteada por el usuario.")).toBeInTheDocument();
+      expect(screen.getByText("Orientación emitida por MisharuDeep.")).toBeInTheDocument();
+    });
+
+    // Locate user message row
+    const userRow = screen.getByLabelText("Mensaje de Usuario");
+    expect(userRow).toBeInTheDocument();
+
+    // Verify user message row contains NO cognitive headers, NO bot icons, NO citations
+    expect(within(userRow).queryByText("MisharuDeep")).not.toBeInTheDocument();
+    expect(within(userRow).queryByText(/Referencias citadas/i)).not.toBeInTheDocument();
+    expect(within(userRow).queryByText(/TEST-EXP-001/)).not.toBeInTheDocument();
+    expect(userRow.querySelector("blockquote")).toBeNull();
+
+    // Locate assistant message row
+    const assistantRow = screen.getByLabelText("Mensaje de MisharuDeep");
+    expect(assistantRow).toBeInTheDocument();
+    expect(within(assistantRow).getAllByText("MisharuDeep").length).toBeGreaterThan(0);
+    expect(within(assistantRow).getByText(/TEST-EXP-001/)).toBeInTheDocument();
+    expect(within(assistantRow).getByText(/Referencias citadas por el asistente/i)).toBeInTheDocument();
+  });
+
+  it("C11: switching conversations isolates citations and never leaks evidence between threads", async () => {
+    const mockFetch = vi.fn((url: string | URL | Request) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith("/api/workspace/projects")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "p-1",
+                  name: "Proyecto C11",
+                  description: "Test Isolation",
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:00:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      if (urlStr.startsWith("/api/workspace/conversations?projectId=p-1")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "c-conv-1",
+                  projectId: "p-1",
+                  scopeKind: "project",
+                  lastTurnSequence: 2,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:05:00Z",
+                },
+                {
+                  id: "c-conv-2",
+                  projectId: "p-1",
+                  scopeKind: "project",
+                  lastTurnSequence: 2,
+                  lifecycleStatus: "active",
+                  createdAt: "2026-10-30T10:00:00Z",
+                  updatedAt: "2026-10-30T10:05:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      if (urlStr.startsWith("/api/workspace/conversations/c-conv-1/messages")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "a-c1",
+                  turnSequence: 1,
+                  messageRole: "assistant",
+                  content: "Respuesta de Conversación 1 con citas específicas.",
+                  response: {
+                    assistantText: "Respuesta de Conversación 1 con citas específicas.",
+                    citations: [
+                      {
+                        title: "Resolución sintética exclusiva de Hilo 1",
+                        documentNumber: "TEST-HILO1-999",
+                        year: 2024,
+                        source: "Fuente Hilo 1",
+                      },
+                    ],
+                  },
+                  createdAt: "2026-10-30T10:01:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      if (urlStr.startsWith("/api/workspace/conversations/c-conv-2/messages")) {
+        return Promise.resolve(
+          createJsonResponse({
+            ok: true,
+            data: {
+              items: [
+                {
+                  id: "a-c2",
+                  turnSequence: 1,
+                  messageRole: "assistant",
+                  content: "Respuesta de Conversación 2 sin ninguna cita.",
+                  response: {
+                    assistantText: "Respuesta de Conversación 2 sin ninguna cita.",
+                    citations: [],
+                  },
+                  createdAt: "2026-10-30T10:02:00Z",
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unhandled URL: ${urlStr}`));
+    });
+
+    global.fetch = mockFetch;
+    mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-conv-1");
+    render(<HermesAssistantInterface />);
+
+    // Wait for conversation 1 with its citation to render
+    await waitFor(() => {
+      expect(screen.getByText("Respuesta de Conversación 1 con citas específicas.")).toBeInTheDocument();
+      expect(screen.getByText("Resolución sintética exclusiva de Hilo 1")).toBeInTheDocument();
+      expect(screen.getByText(/TEST-HILO1-999/)).toBeInTheDocument();
+    });
+
+    // Switch to conversation 2 (no draft active, direct switch)
+    const conv2Btn = screen.getByRole("button", { name: /Proyecto c-conv-2/i });
+    fireEvent.click(conv2Btn);
+
+    // Wait for conversation 2 to load
+    await waitFor(() => {
+      expect(screen.getByText("Respuesta de Conversación 2 sin ninguna cita.")).toBeInTheDocument();
+    });
+
+    // Assert that Hilo 1 citation completely vanished and no citations box exists in Hilo 2
+    expect(screen.queryByText("Resolución sintética exclusiva de Hilo 1")).not.toBeInTheDocument();
+    expect(screen.queryByText(/TEST-HILO1-999/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Referencias citadas/i)).not.toBeInTheDocument();
   });
 });
