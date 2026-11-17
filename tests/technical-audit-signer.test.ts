@@ -1,0 +1,884 @@
+/**
+ * TECHNICAL AUDIT REPORT SIGNATURE & VERIFICATION TEST SUITE (SIG-01-R2)
+ *
+ * TASK: EVII-04-COGNITIVE-02-C3-C2-SIG-01-R2
+ *
+ * Comprehensive regression test suite validating the 23 mandatory security and trust boundary areas
+ * for offline Ed25519 technical audit report signing and verification.
+ *
+ * ZERO UNSAFE TYPE CASTS (ZERO 'as any', ZERO 'as unknown as').
+ * ZERO TS-IGNORE / TS-EXPECT-ERROR.
+ * ZERO ESLINT SUPPRESSIONS.
+ */
+
+import crypto from "node:crypto";
+import { describe, it, expect } from "vitest";
+import {
+  signAuditReport,
+  verifyAuditSignature,
+  assertValidAuditSignature,
+  computeDocumentSha256,
+  canonicalizeAuditPayload,
+  derivePublicKeyId,
+  generateEphemeralTestKeyPair,
+  TechnicalAuditSignerError,
+  AUDIT_SIGNATURE_SCHEMA_VERSION,
+  AUDIT_SIGNATURE_ALGORITHM,
+  AUDIT_DIGEST_ALGORITHM,
+  AUDIT_SIGNATURE_PURPOSE,
+  AUDIT_EXECUTION_AUTHORITY,
+  AUDIT_KEY_ID_PREFIX,
+  type TechnicalAuditDocument,
+  type TechnicalAuditSignatureEnvelope,
+  type CanonicalAuditSignaturePayload,
+} from "./helpers/technical-audit-signer";
+import {
+  OperatorAuthorizer,
+  type OperatorTrustStore,
+} from "./helpers/jurisprudence-evidence-operator-authorizer";
+
+const SAMPLE_CANONICAL_HEAD = "9d964cc230ca62100be1604d464f28781dbbce90";
+const SAMPLE_PHASE_ID = "EVII-04-COGNITIVE-02-C3-C2-A0";
+const SAMPLE_AUDIT_NAME = "PHYSICAL LAB PREREQUISITE & ARCHITECTURE AUDIT";
+const SAMPLE_DICTAMEN = "STATIC_PREREQUISITES_MAPPED";
+const SAMPLE_DOCUMENT_CONTENT = `# REPORTE DE AUDITORÍA ESTÁTICA Y PRERREQUISITOS DE ARQUITECTURA
+MISIÓN: EVII-04-COGNITIVE-02-C3-C2-A0
+HEAD: 9d964cc230ca62100be1604d464f28781dbbce90
+DICTAMEN: STATIC_PREREQUISITES_MAPPED
+CONTENIDO: Los prerrequisitos están completamente mapeados.`;
+
+function createSampleDocument(overrides?: Partial<TechnicalAuditDocument>): TechnicalAuditDocument {
+  return {
+    phaseId: SAMPLE_PHASE_ID,
+    auditName: SAMPLE_AUDIT_NAME,
+    dictamen: SAMPLE_DICTAMEN,
+    commitHead: SAMPLE_CANONICAL_HEAD,
+    issuedAt: "2026-11-16T18:00:00.000Z",
+    documentContent: SAMPLE_DOCUMENT_CONTENT,
+    ...overrides,
+  };
+}
+
+describe("Technical Audit Signer & Verifier - Remediation Suite (SIG-01-R2)", () => {
+  // -------------------------------------------------------------------------
+  // 1. Firma y verificación Ed25519 válidas
+  // -------------------------------------------------------------------------
+  it("Test 1: successfully signs and verifies a valid technical audit document", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    expect(envelope.schemaVersion).toBe(AUDIT_SIGNATURE_SCHEMA_VERSION);
+    expect(envelope.algorithm).toBe(AUDIT_SIGNATURE_ALGORITHM);
+    expect(envelope.digestAlgorithm).toBe(AUDIT_DIGEST_ALGORITHM);
+    expect(envelope.keyId).toBe(keyPair.keyId);
+    expect(envelope.signatureHex).toMatch(/^[a-fA-F0-9]{128}$/);
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+      expectedConstraints: {
+        expectedPhaseId: SAMPLE_PHASE_ID,
+        expectedCommitHead: SAMPLE_CANONICAL_HEAD,
+        expectedDictamen: SAMPLE_DICTAMEN,
+        expectedKeyId: keyPair.keyId,
+      },
+    });
+
+    expect(verification.valid).toBe(true);
+    if (verification.valid) {
+      expect(verification.phaseId).toBe(SAMPLE_PHASE_ID);
+      expect(verification.dictamen).toBe(SAMPLE_DICTAMEN);
+      expect(verification.commitHead).toBe(SAMPLE_CANONICAL_HEAD);
+      expect(verification.keyId).toBe(keyPair.keyId);
+      expect(verification.documentSha256).toBe(computeDocumentSha256(doc.documentContent));
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. keyId derivado correctamente desde SPKI DER
+  // -------------------------------------------------------------------------
+  it("Test 2: keyId is derived deterministically from SHA-256 fingerprint of SPKI DER", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const spkiDer = keyPair.publicKey.export({ type: "spki", format: "der" });
+    const expectedDigest = crypto.createHash("sha256").update(spkiDer).digest("hex");
+    const expectedKeyId = `${AUDIT_KEY_ID_PREFIX}${expectedDigest}`;
+
+    expect(keyPair.keyId).toBe(expectedKeyId);
+    expect(derivePublicKeyId(keyPair.publicKey)).toBe(expectedKeyId);
+
+    const doc = createSampleDocument();
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const parsedPayload = JSON.parse(envelope.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    expect(parsedPayload.keyId).toBe(expectedKeyId);
+    expect(envelope.keyId).toBe(expectedKeyId);
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. keyId alterado en envelope: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 3: rejects verification if envelope keyId is altered or substituted", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const fakeKeyId = `${AUDIT_KEY_ID_PREFIX}0000000000000000000000000000000000000000000000000000000000000000`;
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const tamperedEnvelope: TechnicalAuditSignatureEnvelope = {
+      ...envelope,
+      keyId: fakeKeyId,
+    };
+
+    const verification = verifyAuditSignature({
+      envelope: tamperedEnvelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("KEY_ID_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. keyId firmado discordante: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 4: rejects verification if keyId inside canonical payload does not match envelope or public key", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const otherKeyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Tamper payload JSON to have other keyId
+    const parsed = JSON.parse(envelope.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    const tamperedPayload: CanonicalAuditSignaturePayload = {
+      ...parsed,
+      keyId: otherKeyPair.keyId,
+    };
+    const tamperedJson = canonicalizeAuditPayload(tamperedPayload);
+
+    const tamperedEnvelope: TechnicalAuditSignatureEnvelope = {
+      ...envelope,
+      canonicalPayloadJson: tamperedJson,
+    };
+
+    const verification = verifyAuditSignature({
+      envelope: tamperedEnvelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("KEY_ID_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. Clave pública distinta: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 5: rejects verification when verifying with a different valid Ed25519 public key", () => {
+    const signerKeyPair = generateEphemeralTestKeyPair();
+    const otherKeyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: signerKeyPair.privateKey,
+    });
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: otherKeyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("KEY_ID_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. expectedKeyId falso: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 6: rejects verification when expectedKeyId constraint is not satisfied", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const otherKeyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+      expectedConstraints: {
+        expectedKeyId: otherKeyPair.keyId,
+      },
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("KEY_ID_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. issuedAt inválido: SIGNING REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 7: signing rejects invalid issuedAt date format fail-closed before signing", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument({ issuedAt: undefined });
+
+    expect(() =>
+      signAuditReport({
+        document: doc,
+        privateKey: keyPair.privateKey,
+        issuedAt: "not-a-valid-iso-date",
+      })
+    ).toThrowError(/INVALID_PAYLOAD_STRUCTURE/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. Contexto inválido: SIGNING REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 8: signing rejects invalid context values fail-closed before signing", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    expect(() =>
+      signAuditReport({
+        document: doc,
+        privateKey: keyPair.privateKey,
+        context: {
+          branch: "", // Invalid empty branch
+        },
+      })
+    ).toThrowError(/INVALID_PAYLOAD_STRUCTURE/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 9. Envelope con campo adicional: REJECTED (.strict())
+  // -------------------------------------------------------------------------
+  it("Test 9: rejects envelope with unrecognized extra properties (.strict())", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const envelopeWithExtra: Record<string, unknown> = {
+      ...envelope,
+      maliciousExtraProperty: "exploit_attempt",
+    };
+
+    const verification = verifyAuditSignature({
+      envelope: envelopeWithExtra,
+      document: doc,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("ENVELOPE_SCHEMA_INVALID");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 10. Payload con campo adicional: REJECTED (.strict())
+  // -------------------------------------------------------------------------
+  it("Test 10: rejects payload with unrecognized extra properties (.strict())", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const parsed = JSON.parse(envelope.canonicalPayloadJson) as Record<string, unknown>;
+    parsed.smuggledCapability = "CREATE_VOLUME";
+    const tamperedJson = JSON.stringify(parsed);
+
+    const tamperedEnvelope: TechnicalAuditSignatureEnvelope = {
+      ...envelope,
+      canonicalPayloadJson: tamperedJson,
+    };
+
+    const verification = verifyAuditSignature({
+      envelope: tamperedEnvelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("CANONICAL_PAYLOAD_INVALID");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 11. Contexto con campo adicional: REJECTED (.strict())
+  // -------------------------------------------------------------------------
+  it("Test 11: rejects context with unrecognized extra properties (.strict())", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const extraContext: Record<string, unknown> = {
+      repositoryCanonical: "C:\\Projects\\Buholex-rev\\WebBuholex",
+      branch: "main",
+      signerRole: "TECHNICAL_AUDITOR",
+      extraContextField: "not_allowed",
+    };
+
+    expect(() =>
+      signAuditReport({
+        document: doc,
+        privateKey: keyPair.privateKey,
+        context: extraContext,
+      })
+    ).toThrowError(/INVALID_PAYLOAD_STRUCTURE/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 12. PEM privado utilizado como clave pública: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 12: rejects private key PEM presented at public key verification boundary", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Provide private key PEM string where public key is expected
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: keyPair.privateKeyPem,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("PUBLIC_KEY_INVALID");
+      expect(verification.reason).toContain("Private key PEM supplied where public key was expected");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 13. document null: TYPED FAILURE
+  // -------------------------------------------------------------------------
+  it("Test 13: document null fails closed returning a typed error without unhandled TypeError", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const nullDocument: unknown = null;
+    const verification = verifyAuditSignature({
+      envelope,
+      document: nullDocument,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("INVALID_DOCUMENT_INPUT");
+      expect(verification.reason).toContain("cannot be null or undefined");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 14. Documento estructurado con HEAD o fase discordante: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 14: rejects structured document with conflicting metadata fields against signed payload", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Structured doc with mismatched phaseId
+    const mismatchedPhaseDoc: TechnicalAuditDocument = {
+      ...doc,
+      phaseId: "EVII-04-COGNITIVE-99-MISMATCH",
+    };
+
+    const res1 = verifyAuditSignature({
+      envelope,
+      document: mismatchedPhaseDoc,
+      publicKey: keyPair.publicKey,
+    });
+    expect(res1.valid).toBe(false);
+    if (!res1.valid) {
+      expect(res1.diagnosticCode).toBe("PHASE_ID_MISMATCH");
+    }
+
+    // Structured doc with mismatched commitHead
+    const mismatchedHeadDoc: TechnicalAuditDocument = {
+      ...doc,
+      commitHead: "0000000000000000000000000000000000000000",
+    };
+
+    const res2 = verifyAuditSignature({
+      envelope,
+      document: mismatchedHeadDoc,
+      publicKey: keyPair.publicKey,
+    });
+    expect(res2.valid).toBe(false);
+    if (!res2.valid) {
+      expect(res2.diagnosticCode).toBe("COMMIT_HEAD_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 15. LF / CRLF: cambios detectados
+  // -------------------------------------------------------------------------
+  it("Test 15: detects LF vs CRLF line ending alteration without permissive normalization", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const textLF = "Line 1\nLine 2\nLine 3";
+    const textCRLF = "Line 1\r\nLine 2\r\nLine 3";
+
+    expect(computeDocumentSha256(textLF)).not.toBe(computeDocumentSha256(textCRLF));
+
+    const docLF = createSampleDocument({ documentContent: textLF });
+    const envelope = signAuditReport({
+      document: docLF,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Verifying with CRLF text must fail
+    const verification = verifyAuditSignature({
+      envelope,
+      document: textCRLF,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("DOCUMENT_DIGEST_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 16. BOM: cambios detectados
+  // -------------------------------------------------------------------------
+  it("Test 16: detects presence or absence of UTF-8 Byte Order Mark (BOM)", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const plainText = "Technical audit content";
+    const bomText = "\uFEFF" + plainText;
+
+    expect(computeDocumentSha256(plainText)).not.toBe(computeDocumentSha256(bomText));
+
+    const doc = createSampleDocument({ documentContent: plainText });
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: bomText,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("DOCUMENT_DIGEST_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 17. Unicode NFC / NFD: cambios detectados
+  // -------------------------------------------------------------------------
+  it("Test 17: detects canonical vs decomposed Unicode forms (NFC vs NFD) without permissive normalization", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const textNFC = "Búholex Auditoría";
+    const textNFD = textNFC.normalize("NFD");
+
+    expect(computeDocumentSha256(textNFC)).not.toBe(computeDocumentSha256(textNFD));
+
+    const doc = createSampleDocument({ documentContent: textNFC });
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: textNFD,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("DOCUMENT_DIGEST_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 18. UTF-8 inválido: sin aceptación por conversión permisiva
+  // -------------------------------------------------------------------------
+  it("Test 18: raw binary with invalid UTF-8 bytes signs and verifies exactly without replacement characters", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    // Raw binary sequence that is invalid UTF-8
+    const invalidUtf8Bytes = Buffer.from([0xff, 0xfe, 0xc0, 0xaf, 0x80, 0x81]);
+
+    const doc = createSampleDocument({ documentContent: invalidUtf8Bytes });
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Verification with exact binary matches
+    const verification = verifyAuditSignature({
+      envelope,
+      document: invalidUtf8Bytes,
+      publicKey: keyPair.publicKey,
+    });
+    expect(verification.valid).toBe(true);
+
+    // Permissive string conversion would distort bytes into replacement characters (U+FFFD), failing match
+    const stringified = invalidUtf8Bytes.toString("utf8");
+    const resString = verifyAuditSignature({
+      envelope,
+      document: stringified,
+      publicKey: keyPair.publicKey,
+    });
+    // In node, invalid bytes become replacement characters producing a different hash
+    expect(resString.valid).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // 19. Documento binario original: SHA-256 exacto
+  // -------------------------------------------------------------------------
+  it("Test 19: binary Uint8Array content digests directly and matches expected SHA-256", () => {
+    const binaryData = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0xaa, 0xbb, 0xcc]);
+    const expectedSha256 = crypto.createHash("sha256").update(binaryData).digest("hex");
+
+    expect(computeDocumentSha256(binaryData)).toBe(expectedSha256);
+
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument({ documentContent: binaryData });
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const result = assertValidAuditSignature({
+      envelope,
+      document: binaryData,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.documentSha256).toBe(expectedSha256);
+  });
+
+  // -------------------------------------------------------------------------
+  // 20. Firma de auditoría presentada a OperatorAuthorizer: REJECTED
+  // -------------------------------------------------------------------------
+  it("Test 20: audit signature envelope strictly rejected by operational OperatorAuthorizer", async () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    const trustStore: OperatorTrustStore = {
+      getPublicKey: () => keyPair.publicKeyPem,
+    };
+    const authorizer = new OperatorAuthorizer({ trustStore });
+
+    await expect(
+      authorizer.verifySessionGrant({
+        payloadJson: envelope.canonicalPayloadJson,
+        keyId: envelope.keyId,
+        signatureHex: envelope.signatureHex,
+      })
+    ).rejects.toThrow();
+
+    const parsedAuditPayload = JSON.parse(envelope.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    expect(parsedAuditPayload.purpose).toBe(AUDIT_SIGNATURE_PURPOSE);
+    expect(parsedAuditPayload.executionAuthority).toBe(AUDIT_EXECUTION_AUTHORITY);
+    expect(parsedAuditPayload).not.toHaveProperty("permittedOperations");
+  });
+
+  // -------------------------------------------------------------------------
+  // 21. Rechazo de claves de algoritmo distinto de Ed25519
+  // -------------------------------------------------------------------------
+  it("Test 21: rejects non-Ed25519 keys (e.g. RSA) during signing and verification", () => {
+    const rsaKeyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const doc = createSampleDocument();
+
+    expect(() =>
+      signAuditReport({
+        document: doc,
+        privateKey: rsaKeyPair.privateKey,
+      })
+    ).toThrowError(/ALGORITHM_UNSUPPORTED/);
+
+    const edKeyPair = generateEphemeralTestKeyPair();
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: edKeyPair.privateKey,
+    });
+
+    const rsaVerifyResult = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: rsaKeyPair.publicKey,
+    });
+
+    expect(rsaVerifyResult.valid).toBe(false);
+    if (!rsaVerifyResult.valid) {
+      expect(rsaVerifyResult.diagnosticCode).toBe("ALGORITHM_MISMATCH");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 22. Rechazo de material criptográfico malformado
+  // -------------------------------------------------------------------------
+  it("Test 22: rejects malformed signature hex strings and corrupted keys", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument();
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Short signature
+    const shortSigEnvelope: Record<string, unknown> = {
+      ...envelope,
+      signatureHex: "abcdef1234",
+    };
+    const res1 = verifyAuditSignature({
+      envelope: shortSigEnvelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+    });
+    expect(res1.valid).toBe(false);
+    if (!res1.valid) {
+      expect(res1.diagnosticCode).toBe("ENVELOPE_SCHEMA_INVALID");
+    }
+
+    // Corrupted public key string
+    const res2 = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: "-----BEGIN PUBLIC KEY-----\nMALFORMED_DATA\n-----END PUBLIC KEY-----",
+    });
+    expect(res2.valid).toBe(false);
+    if (!res2.valid) {
+      expect(res2.diagnosticCode).toBe("PUBLIC_KEY_INVALID");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 23. Errores sin exposición de claves privadas ni passphrases
+  // -------------------------------------------------------------------------
+  it("Test 23: sensitive passphrases and private key bytes are never leaked in error messages", () => {
+    const doc = createSampleDocument();
+    const sensitivePassphrase = "SUPER_SECRET_OPERATOR_PASSPHRASE_NEVER_LEAK_12345";
+    const corruptedPem = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB...bogus...data\n-----END ENCRYPTED PRIVATE KEY-----";
+
+    try {
+      signAuditReport({
+        document: doc,
+        privateKey: corruptedPem,
+        passphrase: sensitivePassphrase,
+      });
+      expect.unreachable("Signer should have thrown an error on corrupted PEM");
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(TechnicalAuditSignerError);
+      const err = caught as TechnicalAuditSignerError;
+      expect(err.message).not.toContain(sensitivePassphrase);
+      expect(err.message).not.toContain("MIIB");
+      expect(err.diagnosticCode).toBe("PRIVATE_KEY_INVALID");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 24. issuedAt: Fechas coincidentes al firmar
+  // -------------------------------------------------------------------------
+  it("Test 24: Fechas coincidentes: signing with matching document.issuedAt and options.issuedAt succeeds and verifies", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const commonDate = "2026-11-16T18:00:00.000Z";
+    const doc = createSampleDocument({ issuedAt: commonDate });
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+      issuedAt: commonDate,
+    });
+
+    const parsedPayload = JSON.parse(envelope.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    expect(parsedPayload.issuedAt).toBe(commonDate);
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: keyPair.publicKey,
+      expectedConstraints: {
+        expectedIssuedAt: commonDate,
+      },
+    });
+
+    expect(verification.valid).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // 25. issuedAt: Fechas discordantes al firmar
+  // -------------------------------------------------------------------------
+  it("Test 25: Fechas discordantes al firmar: signing rejects when document.issuedAt and options.issuedAt conflict", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const doc = createSampleDocument({ issuedAt: "2026-11-16T18:00:00.000Z" });
+
+    try {
+      signAuditReport({
+        document: doc,
+        privateKey: keyPair.privateKey,
+        issuedAt: "2026-11-16T19:00:00.000Z",
+      });
+      expect.unreachable("Signer should have thrown on conflicting issuedAt");
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(TechnicalAuditSignerError);
+      const err = caught as TechnicalAuditSignerError;
+      expect(err.diagnosticCode).toBe("ISSUED_AT_MISMATCH");
+      expect(err.message).toContain("does not match options.issuedAt");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 26. issuedAt: Fecha discordante al verificar
+  // -------------------------------------------------------------------------
+  it("Test 26: Fecha discordante al verificar: verification rejects structured document with conflicting issuedAt against payload", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const signedDate = "2026-11-16T18:00:00.000Z";
+    const doc = createSampleDocument({ issuedAt: signedDate });
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: keyPair.privateKey,
+    });
+
+    // Verification with structured document declaring a different issuedAt
+    const conflictingDoc: TechnicalAuditDocument = {
+      ...doc,
+      issuedAt: "2026-11-16T22:00:00.000Z",
+    };
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: conflictingDoc,
+      publicKey: keyPair.publicKey,
+    });
+
+    expect(verification.valid).toBe(false);
+    if (!verification.valid) {
+      expect(verification.diagnosticCode).toBe("ISSUED_AT_MISMATCH");
+      expect(verification.reason).toContain("does not match signed payload issuedAt");
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 27. issuedAt: Fecha opcional ausente
+  // -------------------------------------------------------------------------
+  it("Test 27: Fecha opcional ausente: document without issuedAt derives from options.issuedAt or defaults to valid ISO timestamp", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const docWithoutIssuedAt: TechnicalAuditDocument = {
+      phaseId: SAMPLE_PHASE_ID,
+      auditName: SAMPLE_AUDIT_NAME,
+      dictamen: SAMPLE_DICTAMEN,
+      commitHead: SAMPLE_CANONICAL_HEAD,
+      documentContent: SAMPLE_DOCUMENT_CONTENT,
+    };
+
+    // Case 27a: options.issuedAt is supplied
+    const explicitDate = "2026-11-16T15:30:00.000Z";
+    const envelopeExplicit = signAuditReport({
+      document: docWithoutIssuedAt,
+      privateKey: keyPair.privateKey,
+      issuedAt: explicitDate,
+    });
+    const parsedExplicit = JSON.parse(envelopeExplicit.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    expect(parsedExplicit.issuedAt).toBe(explicitDate);
+
+    const verifyExplicit = verifyAuditSignature({
+      envelope: envelopeExplicit,
+      document: docWithoutIssuedAt,
+      publicKey: keyPair.publicKey,
+    });
+    expect(verifyExplicit.valid).toBe(true);
+
+    // Case 27b: neither document nor options provides issuedAt -> auto-generated ISO string
+    const beforeIso = new Date().toISOString();
+    const envelopeAuto = signAuditReport({
+      document: docWithoutIssuedAt,
+      privateKey: keyPair.privateKey,
+    });
+    const parsedAuto = JSON.parse(envelopeAuto.canonicalPayloadJson) as CanonicalAuditSignaturePayload;
+    expect(new Date(parsedAuto.issuedAt).getTime()).toBeGreaterThanOrEqual(new Date(beforeIso).getTime());
+
+    const verifyAuto = verifyAuditSignature({
+      envelope: envelopeAuto,
+      document: docWithoutIssuedAt,
+      publicKey: keyPair.publicKey,
+    });
+    expect(verifyAuto.valid).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // 28. issuedAt: Fecha inválida
+  // -------------------------------------------------------------------------
+  it("Test 28: Fecha inválida: rejects malformed date string in document.issuedAt with DOCUMENT_VALIDATION_FAILED", () => {
+    const keyPair = generateEphemeralTestKeyPair();
+    const docWithBadDate = {
+      phaseId: SAMPLE_PHASE_ID,
+      auditName: SAMPLE_AUDIT_NAME,
+      dictamen: SAMPLE_DICTAMEN,
+      commitHead: SAMPLE_CANONICAL_HEAD,
+      issuedAt: "not-a-valid-iso-date",
+      documentContent: SAMPLE_DOCUMENT_CONTENT,
+    };
+
+    expect(() =>
+      signAuditReport({
+        document: docWithBadDate,
+        privateKey: keyPair.privateKey,
+      })
+    ).toThrowError(/DOCUMENT_VALIDATION_FAILED/);
+  });
+});
