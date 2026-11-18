@@ -39,73 +39,49 @@
 
 import crypto from "node:crypto";
 import { z } from "zod";
+import * as manifestVerifier from "./public-identity-manifest.js";
+import {
+  TECHNICAL_AUDIT_PURPOSE,
+  TECHNICAL_AUDIT_EXECUTION_AUTHORITY,
+  AUDIT_KEY_ID_PREFIX,
+  AUDIT_KEY_ALGORITHM,
+  PUBLIC_IDENTITY_STATES,
+  TechnicalAuditIdentityError,
+  publicIdentityStateSchema,
+  publicIdentitySchema,
+  computeEd25519KeyId,
+  verifyManifestCryptographicProof,
+  BUHOLEX_INSTITUTIONAL_ROOT_CATALOG,
+  resolveInstitutionalRootAnchor,
+  MAX_MANIFEST_DOCUMENT_SIZE_BYTES,
+  MAX_CANONICAL_PAYLOAD_BYTES,
+  type PublicIdentity,
+  type PublicIdentityState,
+  type GovernanceRootTrustAnchor,
+  type ProvenanceAuthenticationRecord,
+  type VerifyManifestOptions,
+} from "./public-identity-manifest.js";
+import { detectDuplicateJsonKeys, parseStrictJson } from "./rfc8785-jcs.js";
 
-// =========================================================================
-// SECTION I: CONSTANTS & PROTOCOL INVARIANTS
-// =========================================================================
-
-export const TECHNICAL_AUDIT_PURPOSE = "TECHNICAL_AUDIT_REPORT_SIGNATURE" as const;
-export const TECHNICAL_AUDIT_EXECUTION_AUTHORITY = "NONE_AUDIT_ONLY" as const;
-export const AUDIT_KEY_ID_PREFIX = "ed25519-spki-sha256:" as const;
-export const AUDIT_KEY_ALGORITHM = "ed25519" as const;
-
-export type PublicIdentityState = "PREPARED" | "ACTIVE" | "RETIRED" | "COMPROMISED";
-
-export const PUBLIC_IDENTITY_STATES: readonly PublicIdentityState[] = [
-  "PREPARED",
-  "ACTIVE",
-  "RETIRED",
-  "COMPROMISED",
-] as const;
-
-// =========================================================================
-// SECTION II: ERROR CLASSIFICATION
-// =========================================================================
-
-export class TechnicalAuditIdentityError extends Error {
-  readonly diagnosticCode: string;
-
-  constructor(message: string, diagnosticCode: string) {
-    super(`[${diagnosticCode}] ${message}`);
-    this.name = "TechnicalAuditIdentityError";
-    this.diagnosticCode = diagnosticCode;
-    Object.setPrototypeOf(this, TechnicalAuditIdentityError.prototype);
-  }
-}
-
-// =========================================================================
-// SECTION III: SCHEMAS & INTERFACES (STRICT / CLOSED)
-// =========================================================================
-
-export interface PublicIdentity {
-  readonly keyId: string;
-  readonly publicKeyPem: string;
-  readonly state: PublicIdentityState;
-  readonly algorithm: typeof AUDIT_KEY_ALGORITHM;
-  readonly purpose: typeof TECHNICAL_AUDIT_PURPOSE;
-  readonly executionAuthority: typeof TECHNICAL_AUDIT_EXECUTION_AUTHORITY;
-  readonly description?: string | undefined;
-  readonly validFromDeclared?: string | undefined;
-  readonly validUntilDeclared?: string | undefined;
-}
-
-export const publicIdentityStateSchema = z.enum(["PREPARED", "ACTIVE", "RETIRED", "COMPROMISED"]);
-
-export const publicIdentitySchema = z
-  .object({
-    keyId: z
-      .string()
-      .regex(/^ed25519-spki-sha256:[0-9a-f]{64}$/, "keyId must be in format ed25519-spki-sha256:<64 hex>"),
-    publicKeyPem: z.string().min(1),
-    state: publicIdentityStateSchema,
-    algorithm: z.literal(AUDIT_KEY_ALGORITHM),
-    purpose: z.literal(TECHNICAL_AUDIT_PURPOSE),
-    executionAuthority: z.literal(TECHNICAL_AUDIT_EXECUTION_AUTHORITY),
-    description: z.string().max(512).optional(),
-    validFromDeclared: z.string().datetime({ offset: true }).optional(),
-    validUntilDeclared: z.string().datetime({ offset: true }).optional(),
-  })
-  .strict();
+// Re-export core invariants, types, and schemas for external consumers
+export {
+  TECHNICAL_AUDIT_PURPOSE,
+  TECHNICAL_AUDIT_EXECUTION_AUTHORITY,
+  AUDIT_KEY_ID_PREFIX,
+  AUDIT_KEY_ALGORITHM,
+  PUBLIC_IDENTITY_STATES,
+  TechnicalAuditIdentityError,
+  publicIdentityStateSchema,
+  publicIdentitySchema,
+  computeEd25519KeyId,
+  BUHOLEX_INSTITUTIONAL_ROOT_CATALOG,
+  resolveInstitutionalRootAnchor,
+  MAX_MANIFEST_DOCUMENT_SIZE_BYTES,
+  MAX_CANONICAL_PAYLOAD_BYTES,
+  type PublicIdentity,
+  type PublicIdentityState,
+  type GovernanceRootTrustAnchor,
+};
 
 export interface CreatePublicIdentityInput {
   readonly publicKeyPem: string;
@@ -114,82 +90,6 @@ export interface CreatePublicIdentityInput {
   readonly description?: string | undefined;
   readonly validFromDeclared?: string | undefined;
   readonly validUntilDeclared?: string | undefined;
-}
-
-// =========================================================================
-// SECTION IV: DETERMINISTIC KEY ID & PUBLIC KEY VALIDATION
-// =========================================================================
-
-/**
- * Computes the deterministic keyId from an Ed25519 public key.
- *
- * Requirements:
- * - Accepts strictly public keys.
- * - Enforces Ed25519 algorithm.
- * - Computes SHA-256 over the SPKI DER encoding.
- * - Returns "ed25519-spki-sha256:<64 lowercase hex>".
- */
-export function computeEd25519KeyId(publicKeyInput: string | crypto.KeyObject): string {
-  let publicKeyObject: crypto.KeyObject;
-
-  if (typeof publicKeyInput === "string") {
-    const trimmed = publicKeyInput.trim();
-
-    // Strict public key boundary check: reject private keys immediately
-    if (
-      trimmed.includes("PRIVATE KEY") ||
-      trimmed.includes("ENCRYPTED PRIVATE KEY") ||
-      trimmed.includes("EC PRIVATE KEY")
-    ) {
-      throw new TechnicalAuditIdentityError(
-        "Private key material supplied where public key was expected; rejected at public key boundary",
-        "PRIVATE_KEY_FORBIDDEN"
-      );
-    }
-
-    if (!trimmed.includes("-----BEGIN PUBLIC KEY-----")) {
-      throw new TechnicalAuditIdentityError(
-        "Public key must be in SPKI PEM format (-----BEGIN PUBLIC KEY-----)",
-        "PUBLIC_KEY_INVALID"
-      );
-    }
-
-    try {
-      publicKeyObject = crypto.createPublicKey(trimmed);
-    } catch {
-      throw new TechnicalAuditIdentityError(
-        "Failed to parse public key material as valid PEM",
-        "INVALID_PEM_MATERIAL"
-      );
-    }
-  } else if (publicKeyInput instanceof crypto.KeyObject) {
-    if (publicKeyInput.type !== "public") {
-      throw new TechnicalAuditIdentityError(
-        `KeyObject must be of type 'public', received '${publicKeyInput.type}'`,
-        "PUBLIC_KEY_INVALID"
-      );
-    }
-    publicKeyObject = publicKeyInput;
-  } else {
-    throw new TechnicalAuditIdentityError(
-      "Public key input must be a PEM string or crypto.KeyObject",
-      "PUBLIC_KEY_INVALID"
-    );
-  }
-
-  // Validate asymmetric algorithm
-  if (publicKeyObject.asymmetricKeyType !== "ed25519") {
-    throw new TechnicalAuditIdentityError(
-      `Unsupported key algorithm '${publicKeyObject.asymmetricKeyType ?? "unknown"}': expected 'ed25519'`,
-      "ALGORITHM_MISMATCH"
-    );
-  }
-
-  // Export SPKI DER bytes and compute SHA-256 fingerprint
-  const spkiDer = publicKeyObject.export({ type: "spki", format: "der" });
-  const fingerprintHex = crypto.createHash("sha256").update(spkiDer).digest("hex");
-
-  return `${AUDIT_KEY_ID_PREFIX}${fingerprintHex}`;
 }
 
 /**
@@ -269,8 +169,249 @@ export const registryProvenanceStatusSchema = z.enum(["AUTHENTICATED", "PROVENAN
 export interface IdentityRegistry {
   readonly identities: readonly PublicIdentity[];
   readonly provenanceStatus: RegistryProvenanceStatus;
+  readonly provenanceRecord?: ProvenanceAuthenticationRecord | undefined;
   readonly getIdentityByKeyId: (keyId: string) => PublicIdentity | undefined;
   readonly getActiveIdentities: () => readonly PublicIdentity[];
+}
+
+/**
+ * Module-private WeakSet holding authentic registries constructed strictly
+ * via verified institutional cryptographic manifests.
+ *
+ * Prevents elevation of privilege via structural forgery, cloning, or property mutation.
+ */
+const authenticatedRegistryInstances = new WeakSet<IdentityRegistry>();
+
+/**
+ * Deep clones and freezes an individual PublicIdentity domain object.
+ * Guarantees zero references to external mutable objects (H1).
+ */
+function cloneAndFreezePublicIdentity(id: PublicIdentity): PublicIdentity {
+  return Object.freeze({
+    keyId: id.keyId,
+    publicKeyPem: id.publicKeyPem,
+    state: id.state,
+    algorithm: id.algorithm,
+    purpose: id.purpose,
+    executionAuthority: id.executionAuthority,
+    ...(id.description !== undefined ? { description: id.description } : {}),
+    ...(id.validFromDeclared !== undefined ? { validFromDeclared: id.validFromDeclared } : {}),
+    ...(id.validUntilDeclared !== undefined ? { validUntilDeclared: id.validUntilDeclared } : {}),
+  });
+}
+
+/**
+ * Deep clones and freezes a ProvenanceAuthenticationRecord (H1).
+ */
+function cloneAndFreezeProvenanceRecord(
+  record: ProvenanceAuthenticationRecord
+): ProvenanceAuthenticationRecord {
+  return Object.freeze({
+    authenticated: record.authenticated,
+    issuerRootKeyId: record.issuerRootKeyId,
+    sequenceNumber: record.sequenceNumber,
+    issuedAtUtc: record.issuedAtUtc,
+    expiresAtUtc: record.expiresAtUtc,
+    verifiedAtUtc: record.verifiedAtUtc,
+    canonicalPayloadSha256: record.canonicalPayloadSha256,
+    signatureBase64: record.signatureBase64,
+    freshnessStatus: record.freshnessStatus,
+  });
+}
+
+/**
+ * Internal factory creating an authenticated IdentityRegistry and recording it
+ * in the private WeakSet.
+ *
+ * Implements strict deep immutability (H1):
+ * 1. Independent defensive clones of every validated identity.
+ * 2. Individual Object.freeze on each identity.
+ * 3. Object.freeze on the identities collection array.
+ * 4. Object.freeze on the provenance record and the registry object.
+ * 5. Registry Map, getters, and methods consume exclusively the isolated, immutable instances.
+ *
+ * Not exported: only accessible through verified manifest authenticators.
+ */
+function createAuthenticatedRegistryInternal(
+  identities: readonly PublicIdentity[],
+  provenanceRecord: ProvenanceAuthenticationRecord
+): IdentityRegistry {
+  const isolatedIdentities: PublicIdentity[] = [];
+  const byKeyId = new Map<string, PublicIdentity>();
+
+  for (let i = 0; i < identities.length; i++) {
+    const sourceIdent = identities[i]!;
+    if (!byKeyId.has(sourceIdent.keyId)) {
+      const frozenIdent = cloneAndFreezePublicIdentity(sourceIdent);
+      byKeyId.set(frozenIdent.keyId, frozenIdent);
+      isolatedIdentities.push(frozenIdent);
+    }
+  }
+
+  const frozenIdentities = Object.freeze(isolatedIdentities);
+  const frozenProvenanceRecord = cloneAndFreezeProvenanceRecord(provenanceRecord);
+
+  const registry: IdentityRegistry = Object.freeze({
+    identities: frozenIdentities,
+    provenanceStatus: "AUTHENTICATED" as const,
+    provenanceRecord: frozenProvenanceRecord,
+    getIdentityByKeyId(keyId: string): PublicIdentity | undefined {
+      return byKeyId.get(keyId);
+    },
+    getActiveIdentities(): readonly PublicIdentity[] {
+      return Object.freeze(frozenIdentities.filter((id) => id.state === "ACTIVE"));
+    },
+  });
+
+  authenticatedRegistryInstances.add(registry);
+  return registry;
+}
+
+export type AuthenticateRegistryOptions = VerifyManifestOptions;
+
+export type AuthenticateRegistryResult =
+  | {
+      readonly success: true;
+      readonly registry: IdentityRegistry;
+      readonly provenanceRecord: ProvenanceAuthenticationRecord;
+    }
+  | {
+      readonly success: false;
+      readonly diagnosticCode: string;
+      readonly reason: string;
+    };
+
+function authenticateRegistryWithAnchorInternal(
+  document: unknown | string,
+  rootAnchor: GovernanceRootTrustAnchor,
+  options?: AuthenticateRegistryOptions
+): AuthenticateRegistryResult {
+  const verificationResult = verifyManifestCryptographicProof(document, rootAnchor, options);
+  if (!verificationResult.success) {
+    return {
+      success: false,
+      diagnosticCode: verificationResult.diagnosticCode,
+      reason: verificationResult.reason,
+    };
+  }
+
+  const registry = createAuthenticatedRegistryInternal(
+    verificationResult.manifest.identities,
+    verificationResult.provenanceRecord
+  );
+
+  return {
+    success: true,
+    registry,
+    provenanceRecord: verificationResult.provenanceRecord,
+  };
+}
+
+/**
+ * Authenticates an Ed25519 public identity registry from an institutional signed manifest document.
+ *
+ * Uses strictly the official institutional root catalog (BUHOLEX_INSTITUTIONAL_ROOT_CATALOG).
+ * In accordance with Phase U2, since no production root is provisioned yet, calls to this API
+ * fail-closed with UNKNOWN_ROOT_ANCHOR.
+ */
+export function authenticateIdentityRegistry(
+  document: unknown | string,
+  options?: AuthenticateRegistryOptions
+): AuthenticateRegistryResult {
+  if (document === null || document === undefined) {
+    return {
+      success: false,
+      diagnosticCode: "DOCUMENT_NULL_OR_EMPTY",
+      reason: "Manifest document is null or undefined",
+    };
+  }
+
+  let rawIssuerKeyId: unknown;
+
+  if (typeof document === "string") {
+    const trimmed = document.trim();
+    if (trimmed.length === 0) {
+      return {
+        success: false,
+        diagnosticCode: "DOCUMENT_NULL_OR_EMPTY",
+        reason: "Manifest document string is empty or whitespace",
+      };
+    }
+
+    const utf8ByteLength = Buffer.byteLength(trimmed, "utf8");
+    if (utf8ByteLength > MAX_MANIFEST_DOCUMENT_SIZE_BYTES) {
+      return {
+        success: false,
+        diagnosticCode: "DOCUMENT_EXCEEDS_MAX_SIZE",
+        reason: `Manifest document size (${utf8ByteLength} bytes) exceeds maximum limit of ${MAX_MANIFEST_DOCUMENT_SIZE_BYTES} bytes`,
+      };
+    }
+
+    const dupCheck = detectDuplicateJsonKeys(trimmed);
+    if (!dupCheck.success) {
+      return {
+        success: false,
+        diagnosticCode: "MALFORMED_JSON",
+        reason: `Failed to scan JSON for duplicates: ${dupCheck.message}`,
+      };
+    }
+    if (dupCheck.hasDuplicates) {
+      return {
+        success: false,
+        diagnosticCode: "DUPLICATE_JSON_KEY",
+        reason: `Manifest document contains duplicate JSON key '${dupCheck.duplicateKey}' at '${dupCheck.objectPath}'`,
+      };
+    }
+
+    const parseResult = parseStrictJson(trimmed);
+    if (!parseResult.success) {
+      return {
+        success: false,
+        diagnosticCode: "MALFORMED_JSON",
+        reason: `Failed to parse manifest JSON strictly: ${parseResult.message}`,
+      };
+    }
+
+    const parsedObj = parseResult.value;
+    if (typeof parsedObj === "object" && parsedObj !== null && "payload" in parsedObj) {
+      const payloadObj = (parsedObj as { payload?: unknown }).payload;
+      if (typeof payloadObj === "object" && payloadObj !== null && "issuerKeyId" in payloadObj) {
+        rawIssuerKeyId = (payloadObj as { issuerKeyId?: unknown }).issuerKeyId;
+      }
+    }
+  } else if (typeof document === "object") {
+    if ("payload" in document) {
+      const payloadObj = (document as { payload?: unknown }).payload;
+      if (typeof payloadObj === "object" && payloadObj !== null && "issuerKeyId" in payloadObj) {
+        rawIssuerKeyId = (payloadObj as { issuerKeyId?: unknown }).issuerKeyId;
+      }
+    }
+  } else {
+    return {
+      success: false,
+      diagnosticCode: "SCHEMA_VALIDATION_FAILED",
+      reason: "Document must be a JSON string or object",
+    };
+  }
+
+  if (typeof rawIssuerKeyId !== "string" || !rawIssuerKeyId.startsWith(AUDIT_KEY_ID_PREFIX)) {
+    return {
+      success: false,
+      diagnosticCode: "UNKNOWN_ROOT_ANCHOR",
+      reason: "Document lacks a valid issuerKeyId to resolve an institutional root trust anchor",
+    };
+  }
+
+  const rootAnchor = manifestVerifier.resolveInstitutionalRootAnchor(rawIssuerKeyId);
+  if (!rootAnchor) {
+    return {
+      success: false,
+      diagnosticCode: "UNKNOWN_ROOT_ANCHOR",
+      reason: `Institutional root trust anchor '${rawIssuerKeyId}' is not provisioned in the production catalog`,
+    };
+  }
+
+  return authenticateRegistryWithAnchorInternal(document, rootAnchor, options);
 }
 
 /**
@@ -289,9 +430,9 @@ export interface IdentityRegistry {
  *    mutations from compromising the registry or its governance evaluations.
  * 7. Default provenance status is strictly "PROVENANCE_UNVERIFIED" (fail-closed, Rule H1).
  *    Omitting provenanceStatus never produces "AUTHENTICATED".
- * 8. "AUTHENTICATED" is currently a declarative status asserted by the caller within
- *    this local domain model. It does NOT constitute independent cryptographic proof of
- *    origin or chain of custody (which is deferred to a future phase).
+ * 8. Direct declaration of "AUTHENTICATED" via createIdentityRegistry is strictly prohibited.
+ *    Any attempt to pass "AUTHENTICATED" throws INVALID_PROVENANCE_STATUS.
+ *    Provenance must be established cryptographically via institutional manifest authentication.
  * 9. Rejects contradictory keyId duplicates:
  *    - Differing public key PEM content -> CONTRADICTORY_KEY_DUPLICATE
  *    - Differing lifecycle state -> CONTRADICTORY_STATE_DUPLICATE
@@ -305,10 +446,14 @@ export function createIdentityRegistry(
   identities: readonly PublicIdentity[] | readonly unknown[] | unknown,
   provenanceStatus: RegistryProvenanceStatus | string = "PROVENANCE_UNVERIFIED"
 ): IdentityRegistry {
-  if (
-    provenanceStatus !== "AUTHENTICATED" &&
-    provenanceStatus !== "PROVENANCE_UNVERIFIED"
-  ) {
+  if (provenanceStatus === "AUTHENTICATED") {
+    throw new TechnicalAuditIdentityError(
+      "Direct creation of AUTHENTICATED registries is prohibited; provenance must be cryptographically authenticated via institutional manifest",
+      "INVALID_PROVENANCE_STATUS"
+    );
+  }
+
+  if (provenanceStatus !== "PROVENANCE_UNVERIFIED") {
     throw new TechnicalAuditIdentityError(
       `Invalid registry provenance status '${String(provenanceStatus)}'`,
       "INVALID_PROVENANCE_STATUS"
@@ -448,7 +593,7 @@ export function createIdentityRegistry(
 
   return Object.freeze({
     identities: frozenIdentities,
-    provenanceStatus: provenanceStatus as RegistryProvenanceStatus,
+    provenanceStatus: "PROVENANCE_UNVERIFIED",
     getIdentityByKeyId(keyId: string): PublicIdentity | undefined {
       return byKeyId.get(keyId);
     },
@@ -462,10 +607,21 @@ export function createIdentityRegistry(
 // SECTION VI: DUAL-TRACK EVALUATION: SIGNING VS VERIFICATION
 // =========================================================================
 
+export type SigningEligibilityDiagnosticCode =
+  | "PROVENANCE_UNVERIFIED"
+  | "PROVENANCE_RECORD_MISSING"
+  | "NO_ACTIVE_IDENTITY"
+  | "MULTIPLE_ACTIVE_IDENTITIES"
+  | "KEY_NOT_ACTIVE"
+  | "FRESHNESS_UNKNOWN"
+  | "MANIFEST_STALE"
+  | "RELATIVE_MONOTONICITY_INSUFFICIENT"
+  | "ACTIVE_FRESHNESS_PROOF_REQUIRED";
+
 export interface SigningEligibilityResult {
   readonly eligible: boolean;
   readonly activeIdentity?: PublicIdentity | undefined;
-  readonly diagnosticCode?: string | undefined;
+  readonly diagnosticCode?: SigningEligibilityDiagnosticCode | string | undefined;
   readonly reason?: string | undefined;
 }
 
@@ -483,22 +639,32 @@ export interface VerificationEligibilityResult {
 /**
  * Evaluates whether the trusted registry is eligible to issue a NEW technical audit signature.
  *
- * Governance Rules:
- * 1. Provenance must be strictly "AUTHENTICATED"; unverified collections are rejected fail-closed.
- *    IMPORTANT: "AUTHENTICATED" is currently a declarative status asserted by the caller within
- *    this local domain model. It does NOT constitute independent cryptographic proof of origin
- *    or chain of custody (which is deferred to a future phase).
+ * Governance Rules (Phase U2-R3):
+ * 1. Provenance must be strictly "AUTHENTICATED" and tracked in the module-private WeakSet.
  * 2. Exactly one identity must have state === "ACTIVE".
  *    - 0 active identities -> NO_ACTIVE_IDENTITY.
  *    - >1 active identities -> MULTIPLE_ACTIVE_IDENTITIES (ambiguous authority).
  * 3. If targetKeyId is specified, it must match the single active identity.
+ * 4. Active Freshness Guard (H2):
+ *    - An AUTHENTICATED provenance alone does NOT prove sufficient freshness to issue a NEW signature.
+ *    - If freshnessStatus === "FRESHNESS_UNKNOWN" -> FRESHNESS_UNKNOWN.
+ *    - If freshnessStatus === "STALE" -> MANIFEST_STALE.
+ *    - If freshnessStatus === "ROLLBACK_NOT_DETECTED_AGAINST_BASELINE" -> RELATIVE_MONOTONICITY_INSUFFICIENT.
+ *      (Relative sequence monotonicity against a local baseline is NOT global active recency proof).
+ *    - Any other unproven freshness -> ACTIVE_FRESHNESS_PROOF_REQUIRED.
+ *    - Caller-supplied options (now, baselineSequenceNumber, allowExpired) CANNOT substitute institutional proof.
+ *    - Since Phase U2 local offline mode does not provide an active freshness service or persistent trusted
+ *      state, issuing a NEW signature is fail-closed rejected (executionAuthority = NONE_AUDIT_ONLY).
  */
 export function evaluateSigningEligibility(
   registry: IdentityRegistry,
   targetKeyId?: string
 ): SigningEligibilityResult {
-  // Provenance guard: strictly requires AUTHENTICATED (fail-closed for any unverified or unexpected status)
-  if (registry.provenanceStatus !== "AUTHENTICATED") {
+  // 1. Provenance guard: strictly requires AUTHENTICATED and membership in authenticatedRegistryInstances
+  if (
+    registry.provenanceStatus !== "AUTHENTICATED" ||
+    !authenticatedRegistryInstances.has(registry)
+  ) {
     return {
       eligible: false,
       diagnosticCode: "PROVENANCE_UNVERIFIED",
@@ -506,6 +672,7 @@ export function evaluateSigningEligibility(
     };
   }
 
+  // 2. Active identity count checks
   const activeIdentities = registry.getActiveIdentities();
 
   if (activeIdentities.length === 0) {
@@ -526,6 +693,7 @@ export function evaluateSigningEligibility(
 
   const active = activeIdentities[0]!;
 
+  // 3. Target key check
   if (targetKeyId !== undefined && targetKeyId.trim().length > 0) {
     if (targetKeyId.trim() !== active.keyId) {
       return {
@@ -536,9 +704,45 @@ export function evaluateSigningEligibility(
     }
   }
 
+  // 4. Provenance Record & Active Freshness Guard (H2)
+  if (registry.provenanceRecord === undefined || registry.provenanceRecord === null) {
+    return {
+      eligible: false,
+      diagnosticCode: "PROVENANCE_RECORD_MISSING",
+      reason: "Registry lacks provenance authentication record; cannot evaluate freshness for new signatures",
+    };
+  }
+
+  const freshness = registry.provenanceRecord.freshnessStatus;
+  if (freshness === "FRESHNESS_UNKNOWN") {
+    return {
+      eligible: false,
+      diagnosticCode: "FRESHNESS_UNKNOWN",
+      reason: "Manifest freshness is unknown; active institutional proof of freshness is required to issue new signatures",
+    };
+  }
+
+  if (freshness === "STALE") {
+    return {
+      eligible: false,
+      diagnosticCode: "MANIFEST_STALE",
+      reason: "Manifest is stale or expired; cannot authorize new signatures",
+    };
+  }
+
+  if (freshness === "ROLLBACK_NOT_DETECTED_AGAINST_BASELINE") {
+    return {
+      eligible: false,
+      diagnosticCode: "RELATIVE_MONOTONICITY_INSUFFICIENT",
+      reason: "Relative sequence monotonicity against a local baseline does not constitute active institutional freshness proof required for new signatures",
+    };
+  }
+
+  // Fail-closed against any unproven active freshness
   return {
-    eligible: true,
-    activeIdentity: active,
+    eligible: false,
+    diagnosticCode: "ACTIVE_FRESHNESS_PROOF_REQUIRED",
+    reason: "Institutional proof of active freshness is required to issue new signatures; cannot authorize in offline verification mode",
   };
 }
 
@@ -582,12 +786,14 @@ export function evaluateVerificationEligibility(
   keyId: string,
   context?: VerificationEligibilityContext | unknown
 ): VerificationEligibilityResult {
-  // Provenance guard (H1): fail-closed if registry provenance is not AUTHENTICATED
-  if (registry.provenanceStatus !== "AUTHENTICATED") {
-    const identity = registry.getIdentityByKeyId(keyId);
+  // Provenance guard (Early Rejection): fail-closed immediately if registry is not authenticated in private WeakSet
+  // Never invoke methods (getIdentityByKeyId, getActiveIdentities) on untrusted/unauthenticated registry objects
+  if (
+    !authenticatedRegistryInstances.has(registry) ||
+    registry.provenanceStatus !== "AUTHENTICATED"
+  ) {
     return {
       eligible: false,
-      identity,
       diagnosticCode: "PROVENANCE_UNVERIFIED",
       reason: "Registry provenance has not been authenticated; cannot establish institutional verification eligibility",
     };

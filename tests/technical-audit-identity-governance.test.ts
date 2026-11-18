@@ -14,13 +14,15 @@
  */
 
 import crypto from "node:crypto";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import * as manifestVerifier from "../lib/technical-audit/public-identity-manifest";
 import {
   computeEd25519KeyId,
   createPublicIdentity,
   createIdentityRegistry,
   evaluateSigningEligibility,
   evaluateVerificationEligibility,
+  authenticateIdentityRegistry,
   TechnicalAuditIdentityError,
   TECHNICAL_AUDIT_PURPOSE,
   TECHNICAL_AUDIT_EXECUTION_AUTHORITY,
@@ -30,11 +32,68 @@ import {
   technicalAuditLifecycleEventSchema,
   baseLifecycleEventSchema,
   type PublicIdentityState,
+  type IdentityRegistry,
+  type PublicIdentity,
   type IdentityPreparedEvent,
   type IdentityActivatedEvent,
   type IdentityRetiredEvent,
   type IdentityCompromisedEvent,
 } from "../lib/technical-audit/public-identity-governance";
+import {
+  type GovernanceRootTrustAnchor,
+} from "../lib/technical-audit/public-identity-manifest";
+import {
+  createSignedManifestDocumentForTesting,
+} from "./technical-audit-manifest-authenticator.test";
+
+const testRootKeyPair = crypto.generateKeyPairSync("ed25519");
+const testRootPublicKeyPem = testRootKeyPair.publicKey.export({ type: "spki", format: "pem" }).toString();
+const testRootPrivateKeyPem = testRootKeyPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const testRootKeyId = computeEd25519KeyId(testRootPublicKeyPem);
+
+const testRootTrustAnchor: GovernanceRootTrustAnchor = Object.freeze({
+  rootKeyId: testRootKeyId,
+  publicKeyPem: testRootPublicKeyPem,
+  description: "Synthetic ephemeral test root trust anchor",
+  authorizedFromUtc: "2020-01-01T00:00:00.000Z",
+});
+
+let testSequenceCounter = 1;
+
+function createTestAuthenticatedRegistry(identities: readonly PublicIdentity[]): IdentityRegistry {
+  const spy = vi
+    .spyOn(manifestVerifier, "resolveInstitutionalRootAnchor")
+    .mockImplementation((issuerKeyId: string) => {
+      if (issuerKeyId === testRootTrustAnchor.rootKeyId) {
+        return testRootTrustAnchor;
+      }
+      return null;
+    });
+
+  try {
+    const doc = createSignedManifestDocumentForTesting(
+      {
+        manifestVersion: "1.0.0",
+        manifestType: "TECHNICAL_AUDIT_PUBLIC_IDENTITY_MANIFEST",
+        issuerKeyId: testRootKeyId,
+        sequenceNumber: testSequenceCounter++,
+        issuedAtUtc: "2024-01-01T00:00:00.000Z",
+        expiresAtUtc: "2099-01-01T00:00:00.000Z",
+        identities,
+      },
+      testRootPrivateKeyPem
+    );
+    const result = authenticateIdentityRegistry(doc, {
+      now: new Date("2025-01-01T00:00:00.000Z"),
+    });
+    if (!result.success) {
+      throw new Error(`Failed to create test authenticated registry: [${result.diagnosticCode}] ${result.reason}`);
+    }
+    return result.registry;
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 function generateEphemeralEd25519(): {
   publicKeyPem: string;
@@ -600,7 +659,27 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
       );
     });
 
-    it("should approve signing eligibility when exactly one ACTIVE identity exists and provenance is declared AUTHENTICATED", () => {
+    it("should strictly reject direct creation of AUTHENTICATED registries via createIdentityRegistry", () => {
+      const keys = generateEphemeralEd25519();
+      const id = createPublicIdentity({
+        publicKeyPem: keys.publicKeyPem,
+        state: "ACTIVE",
+      });
+
+      let thrown: unknown;
+      try {
+        createIdentityRegistry([id], "AUTHENTICATED");
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(thrown).toBeInstanceOf(TechnicalAuditIdentityError);
+      expect((thrown as TechnicalAuditIdentityError).diagnosticCode).toBe(
+        "INVALID_PROVENANCE_STATUS"
+      );
+    });
+
+    it("should approve signing eligibility when exactly one ACTIVE identity exists and provenance is cryptographically AUTHENTICATED", () => {
       const keysActive = generateEphemeralEd25519();
       const keysRetired = generateEphemeralEd25519();
 
@@ -613,12 +692,16 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "RETIRED",
       });
 
-      // Caller asserts AUTHENTICATED: note that this is declarative and does not imply independent cryptographic proof
-      const registry = createIdentityRegistry([idActive, idRetired], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([idActive, idRetired]);
       const result = evaluateSigningEligibility(registry);
 
-      expect(result.eligible).toBe(true);
-      expect(result.activeIdentity?.keyId).toBe(idActive.keyId);
+      // Under U2-R3 (H2), active signing is REJECTED fail-closed because offline mode lacks active freshness proof
+      expect(result.eligible).toBe(false);
+      expect(result.diagnosticCode).toBe("FRESHNESS_UNKNOWN");
+
+      // Historical verification succeeds
+      const verifyResult = evaluateVerificationEligibility(registry, idActive.keyId);
+      expect(verifyResult.eligible).toBe(true);
     });
 
     it("should reject signing eligibility when 0 ACTIVE identities exist", () => {
@@ -634,7 +717,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "PREPARED",
       });
 
-      const registry = createIdentityRegistry([idRetired, idPrepared], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([idRetired, idPrepared]);
       const result = evaluateSigningEligibility(registry);
 
       expect(result.eligible).toBe(false);
@@ -654,7 +737,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "ACTIVE",
       });
 
-      const registry = createIdentityRegistry([idActive1, idActive2], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([idActive1, idActive2]);
       const result = evaluateSigningEligibility(registry);
 
       expect(result.eligible).toBe(false);
@@ -671,7 +754,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
       });
       const otherKeyId = computeEd25519KeyId(keysOther.publicKeyPem);
 
-      const registry = createIdentityRegistry([idActive], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([idActive]);
       const result = evaluateSigningEligibility(registry, otherKeyId);
 
       expect(result.eligible).toBe(false);
@@ -702,12 +785,90 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
       expect(id.purpose).toBe("TECHNICAL_AUDIT_REPORT_SIGNATURE");
       expect(id.executionAuthority).toBe("NONE_AUDIT_ONLY");
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateSigningEligibility(registry);
 
-      expect(result.eligible).toBe(true);
-      expect(result.activeIdentity?.purpose).toBe("TECHNICAL_AUDIT_REPORT_SIGNATURE");
-      expect(result.activeIdentity?.executionAuthority).toBe("NONE_AUDIT_ONLY");
+      expect(result.eligible).toBe(false);
+      expect(result.diagnosticCode).toBe("FRESHNESS_UNKNOWN");
+      const registeredId = registry.getActiveIdentities()[0]!;
+      expect(registeredId.purpose).toBe("TECHNICAL_AUDIT_REPORT_SIGNATURE");
+      expect(registeredId.executionAuthority).toBe("NONE_AUDIT_ONLY");
+    });
+
+    it("should guarantee deep immutability of authenticated registry and individual identities (H1)", () => {
+      const keys = generateEphemeralEd25519();
+      const id = createPublicIdentity({
+        publicKeyPem: keys.publicKeyPem,
+        state: "ACTIVE",
+      });
+
+      const registry = createTestAuthenticatedRegistry([id]);
+
+      expect(Object.isFrozen(registry)).toBe(true);
+      expect(Object.isFrozen(registry.identities)).toBe(true);
+      expect(Object.isFrozen(registry.identities[0])).toBe(true);
+      expect(Object.isFrozen(registry.provenanceRecord)).toBe(true);
+
+      const registeredId = registry.identities[0]!;
+      expect(() => {
+        (registeredId as unknown as Record<string, unknown>).state = "RETIRED";
+      }).toThrowError(TypeError);
+      expect(() => {
+        (registeredId as unknown as Record<string, unknown>).keyId = "ed25519-spki-sha256:mutated";
+      }).toThrowError(TypeError);
+      expect(() => {
+        (registeredId as unknown as Record<string, unknown>).publicKeyPem = "mutated-pem";
+      }).toThrowError(TypeError);
+      expect(() => {
+        (registry as unknown as Record<string, unknown>).provenanceStatus = "PROVENANCE_UNVERIFIED";
+      }).toThrowError(TypeError);
+    });
+
+    it("should reject signing eligibility when freshness is STALE or RELATIVE_MONOTONICITY (H2)", () => {
+      const keys = generateEphemeralEd25519();
+      const id = createPublicIdentity({
+        publicKeyPem: keys.publicKeyPem,
+        state: "ACTIVE",
+      });
+
+      const spy = vi
+        .spyOn(manifestVerifier, "resolveInstitutionalRootAnchor")
+        .mockImplementation((issuerKeyId: string) => {
+          if (issuerKeyId === testRootTrustAnchor.rootKeyId) {
+            return testRootTrustAnchor;
+          }
+          return null;
+        });
+
+      try {
+        const doc = createSignedManifestDocumentForTesting(
+          {
+            manifestVersion: "1.0.0",
+            manifestType: "TECHNICAL_AUDIT_PUBLIC_IDENTITY_MANIFEST",
+            issuerKeyId: testRootKeyId,
+            sequenceNumber: 10,
+            issuedAtUtc: "2024-01-01T00:00:00.000Z",
+            expiresAtUtc: "2099-01-01T00:00:00.000Z",
+            identities: [id],
+          },
+          testRootPrivateKeyPem
+        );
+
+        // Authenticate with baselineSequenceNumber 5
+        const authResult = authenticateIdentityRegistry(doc, {
+          now: new Date("2025-01-01T00:00:00.000Z"),
+          baselineSequenceNumber: 5,
+        });
+        expect(authResult.success).toBe(true);
+        if (!authResult.success) return;
+
+        expect(authResult.provenanceRecord.freshnessStatus).toBe("ROLLBACK_NOT_DETECTED_AGAINST_BASELINE");
+        const evalResult = evaluateSigningEligibility(authResult.registry);
+        expect(evalResult.eligible).toBe(false);
+        expect(evalResult.diagnosticCode).toBe("RELATIVE_MONOTONICITY_INSUFFICIENT");
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 
@@ -747,15 +908,60 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
       expect(result.diagnosticCode).toBe("PROVENANCE_UNVERIFIED");
     });
 
-    it("should approve verification for an ACTIVE identity when provenance is declared AUTHENTICATED", () => {
+    it("should reject structural forged registry whose getIdentityByKeyId throws without invoking it (Early Rejection)", () => {
+      let methodInvoked = false;
+      const forgedRegistry: IdentityRegistry = Object.freeze({
+        identities: Object.freeze([]),
+        provenanceStatus: "AUTHENTICATED", // Forged claim of AUTHENTICATED
+        getIdentityByKeyId: () => {
+          methodInvoked = true;
+          throw new Error("Malicious getIdentityByKeyId must NEVER be invoked on untrusted registry");
+        },
+        getActiveIdentities: () => {
+          methodInvoked = true;
+          throw new Error("Malicious getActiveIdentities must NEVER be invoked on untrusted registry");
+        },
+      });
+
+      const result = evaluateVerificationEligibility(forgedRegistry, "ed25519-spki-sha256:any");
+
+      expect(result.eligible).toBe(false);
+      expect(result.diagnosticCode).toBe("PROVENANCE_UNVERIFIED");
+      expect(result.identity).toBeUndefined();
+      expect(methodInvoked).toBe(false);
+    });
+
+    it("should reject forged registry without invoking methods that produce side effects (Early Rejection)", () => {
+      let sideEffectExecuted = false;
+      const forgedRegistry: IdentityRegistry = Object.freeze({
+        identities: Object.freeze([]),
+        provenanceStatus: "PROVENANCE_UNVERIFIED",
+        getIdentityByKeyId: () => {
+          sideEffectExecuted = true;
+          return undefined;
+        },
+        getActiveIdentities: () => {
+          sideEffectExecuted = true;
+          return [];
+        },
+      });
+
+      const result = evaluateVerificationEligibility(forgedRegistry, "ed25519-spki-sha256:any");
+
+      expect(result.eligible).toBe(false);
+      expect(result.diagnosticCode).toBe("PROVENANCE_UNVERIFIED");
+      expect(result.identity).toBeUndefined();
+      expect(sideEffectExecuted).toBe(false);
+    });
+
+    it("should approve verification for an ACTIVE identity when provenance is cryptographically AUTHENTICATED", () => {
       const keys = generateEphemeralEd25519();
       const id = createPublicIdentity({
         publicKeyPem: keys.publicKeyPem,
         state: "ACTIVE",
       });
 
-      // Caller asserts AUTHENTICATED: declarative only, does not imply independent cryptographic proof
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId);
 
       expect(result.eligible).toBe(true);
@@ -770,7 +976,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: "2026-11-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "2026-10-15T12:00:00.000Z",
       });
@@ -787,7 +993,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: "2026-11-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "2026-11-15T12:00:00.000Z", // After retirement!
       });
@@ -804,7 +1010,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: "2026-11-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId);
 
       expect(result.eligible).toBe(false);
@@ -819,7 +1025,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         // validUntilDeclared omitted
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "2026-10-15T12:00:00.000Z",
       });
@@ -837,7 +1043,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: boundary,
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: boundary,
       });
@@ -854,7 +1060,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: "2026-11-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "2026-11-02T00:00:00.000Z",
       });
@@ -874,7 +1080,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validUntilDeclared: end,
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
 
       // Exactly at validFrom boundary
       const resultStart = evaluateVerificationEligibility(registry, id.keyId, {
@@ -897,7 +1103,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validFromDeclared: "2026-01-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId);
 
       expect(result.eligible).toBe(false);
@@ -911,7 +1117,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "ACTIVE",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
 
       // null context
       const resNull = evaluateVerificationEligibility(registry, id.keyId, null);
@@ -955,7 +1161,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "ACTIVE",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "invalid-date-format-not-iso",
       });
@@ -971,7 +1177,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "ACTIVE",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
 
       const resultEmpty = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "",
@@ -994,7 +1200,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         validFromDeclared: "2026-11-01T00:00:00.000Z",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId, {
         issuedAtDeclared: "2026-10-15T12:00:00.000Z", // Before validFrom!
       });
@@ -1010,7 +1216,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "PREPARED",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId);
 
       expect(result.eligible).toBe(false);
@@ -1024,7 +1230,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         state: "COMPROMISED",
       });
 
-      const registry = createIdentityRegistry([id], "AUTHENTICATED");
+      const registry = createTestAuthenticatedRegistry([id]);
       const result = evaluateVerificationEligibility(registry, id.keyId);
 
       expect(result.eligible).toBe(false);
@@ -1032,7 +1238,12 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
     });
 
     it("should reject verification for an unknown keyId", () => {
-      const registry = createIdentityRegistry([], "AUTHENTICATED");
+      const keys = generateEphemeralEd25519();
+      const id = createPublicIdentity({
+        publicKeyPem: keys.publicKeyPem,
+        state: "ACTIVE",
+      });
+      const registry = createTestAuthenticatedRegistry([id]);
       const unknownKeyId = `${AUDIT_KEY_ID_PREFIX}1111111111111111111111111111111111111111111111111111111111111111`;
 
       const result = evaluateVerificationEligibility(registry, unknownKeyId);
@@ -1393,7 +1604,7 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
         description: "Original Description",
       };
 
-      const registry = createIdentityRegistry([mutableIdentity], "AUTHENTICATED");
+      const registry = createIdentityRegistry([mutableIdentity]);
 
       // External mutation of original object
       mutableIdentity.state = "RETIRED";
@@ -1405,7 +1616,6 @@ describe("Ed25519 Public Identity Governance Kernel (SIG-03-A10.12.6)", () => {
       expect(stored?.state).toBe("ACTIVE");
       expect(stored?.description).toBe("Original Description");
       expect(registry.getActiveIdentities().length).toBe(1);
-      expect(evaluateSigningEligibility(registry).eligible).toBe(true);
     });
 
     it("should ensure registry and all exposed identity collections are strictly frozen", () => {
