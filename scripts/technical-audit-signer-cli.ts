@@ -51,7 +51,7 @@ import {
   computeDocumentSha256,
   derivePublicKeyId,
   type TechnicalAuditSignatureEnvelope,
-} from "../tests/helpers/technical-audit-signer";
+} from "../lib/technical-audit/technical-audit-signer";
 
 // =========================================================================
 // SECTION I: ERROR CLASSIFICATION & CONSTANTS

@@ -45,8 +45,10 @@ import {
 } from "../scripts/technical-audit-signer-cli";
 import {
   generateEphemeralTestKeyPair,
-  derivePublicKeyId,
 } from "./helpers/technical-audit-signer";
+import {
+  derivePublicKeyId,
+} from "../lib/technical-audit/technical-audit-signer";
 
 const VALID_PHASE_ID = "EVII-04-COGNITIVE-02-C3-C2-A0";
 const VALID_COMMIT_HEAD = "9d964cc230ca62100be1604d464f28781dbbce90";

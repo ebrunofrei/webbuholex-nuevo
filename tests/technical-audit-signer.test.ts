@@ -14,13 +14,15 @@
 import crypto from "node:crypto";
 import { describe, it, expect } from "vitest";
 import {
+  generateEphemeralTestKeyPair,
+} from "./helpers/technical-audit-signer";
+import {
   signAuditReport,
   verifyAuditSignature,
   assertValidAuditSignature,
   computeDocumentSha256,
   canonicalizeAuditPayload,
   derivePublicKeyId,
-  generateEphemeralTestKeyPair,
   TechnicalAuditSignerError,
   AUDIT_SIGNATURE_SCHEMA_VERSION,
   AUDIT_SIGNATURE_ALGORITHM,
@@ -31,7 +33,7 @@ import {
   type TechnicalAuditDocument,
   type TechnicalAuditSignatureEnvelope,
   type CanonicalAuditSignaturePayload,
-} from "./helpers/technical-audit-signer";
+} from "../lib/technical-audit/technical-audit-signer";
 import {
   OperatorAuthorizer,
   type OperatorTrustStore,
@@ -880,5 +882,252 @@ describe("Technical Audit Signer & Verifier - Remediation Suite (SIG-01-R2)", ()
         privateKey: keyPair.privateKey,
       })
     ).toThrowError(/DOCUMENT_VALIDATION_FAILED/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 29. Vector Determinista 1: Documento ASCII y normalización (U3-A1)
+  // -------------------------------------------------------------------------
+  it("Test 29: Vector Determinista 1: reproduces exact bit-level canonical payload and Ed25519 signature for ASCII document", () => {
+    const DETERMINISTIC_PUB_PEM =
+      "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAtabc3upzSVxgp1eFixylwAlOWPGPgCWT0vTpQ0NHk6s=\n-----END PUBLIC KEY-----\n";
+    const DETERMINISTIC_PRIV_PEM =
+      "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICVsGnFARu9JLNvlW3cHljHpTk7yv7qv8z+D1EeHFKWf\n-----END PRIVATE KEY-----\n";
+    const EXPECTED_KEY_ID =
+      "ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445";
+    const EXPECTED_DOC_SHA256 =
+      "08226efe81cb9e6d58dd0dd4166212b4b5d8dfd082b464188d21eb272814c359";
+    const EXPECTED_CANONICAL_PAYLOAD =
+      '{"auditName":"ASCII DETERMINISTIC VECTOR TEST","commitHead":"a85622736e817be920d3088b1da189b61a71a40e","context":{"branch":"main","repositoryCanonical":"C:\\\\Projects\\\\Buholex-rev\\\\WebBuholex","signerRole":"TECHNICAL_AUDITOR"},"dictamen":"DETERMINISTIC_VECTOR_VERIFIED","documentSha256":"08226efe81cb9e6d58dd0dd4166212b4b5d8dfd082b464188d21eb272814c359","executionAuthority":"NONE_AUDIT_ONLY","issuedAt":"2026-11-18T12:00:00.000Z","keyId":"ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445","phaseId":"SIG-03-A10.12.7-U3-A1-VECTOR-1","purpose":"TECHNICAL_AUDIT_REPORT_SIGNATURE","schemaVersion":"buholex-audit-sig-v1.1"}';
+    const EXPECTED_SIG_HEX =
+      "f99da5c175565606fafe9386d64b55a68e9331f22416d4fbfdeedfd31f2ba7a5b702337cb1d58a804ca837f5164eb384f6683bb6668d436afcf40b6251b61c0d";
+
+    const doc: TechnicalAuditDocument = {
+      phaseId: "SIG-03-A10.12.7-U3-A1-VECTOR-1",
+      auditName: "ASCII DETERMINISTIC VECTOR TEST",
+      dictamen: "DETERMINISTIC_VECTOR_VERIFIED",
+      commitHead: "A85622736E817BE920D3088B1DA189B61A71A40E", // uppercase in source to test normalization
+      issuedAt: "2026-11-18T12:00:00.000Z",
+      documentContent: "ASCII Document Content for Deterministic Test Vector 1",
+    };
+
+    // 1. Independent keyId check
+    const pubKeyObj = crypto.createPublicKey(DETERMINISTIC_PUB_PEM);
+    const derivedKeyId = derivePublicKeyId(pubKeyObj);
+    expect(derivedKeyId).toBe(EXPECTED_KEY_ID);
+
+    // 2. Independent document digest check
+    const docSha256 = computeDocumentSha256(doc.documentContent);
+    expect(docSha256).toBe(EXPECTED_DOC_SHA256);
+
+    // 3. Signing produces exact static canonical payload and signature
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: DETERMINISTIC_PRIV_PEM,
+      context: {
+        repositoryCanonical: "C:\\Projects\\Buholex-rev\\WebBuholex",
+        branch: "main",
+        signerRole: "TECHNICAL_AUDITOR",
+      },
+    });
+
+    expect(envelope.keyId).toBe(EXPECTED_KEY_ID);
+    expect(envelope.canonicalPayloadJson).toBe(EXPECTED_CANONICAL_PAYLOAD);
+    expect(envelope.signatureHex).toBe(EXPECTED_SIG_HEX);
+
+    // 4. Verification succeeds
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(verification.valid).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // 30. Vector Determinista 2: Documento UTF-8 Unicode y notas opcionales (U3-A1)
+  // -------------------------------------------------------------------------
+  it("Test 30: Vector Determinista 2: reproduces exact bit-level canonical payload and Ed25519 signature for UTF-8 Unicode document", () => {
+    const DETERMINISTIC_PUB_PEM =
+      "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAtabc3upzSVxgp1eFixylwAlOWPGPgCWT0vTpQ0NHk6s=\n-----END PUBLIC KEY-----\n";
+    const DETERMINISTIC_PRIV_PEM =
+      "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEICVsGnFARu9JLNvlW3cHljHpTk7yv7qv8z+D1EeHFKWf\n-----END PRIVATE KEY-----\n";
+    const EXPECTED_KEY_ID =
+      "ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445";
+    const EXPECTED_DOC_SHA256 =
+      "f2da78da6e34b58e145fc3141881cc2189776b3ddc9ea7954c23c61c108b5f9b";
+    const EXPECTED_CANONICAL_PAYLOAD =
+      '{"auditName":"REPORTE DETERMINISTA: VERIFICACIÓN Y CANONICALIZACIÓN","commitHead":"a85622736e817be920d3088b1da189b61a71a40e","context":{"branch":"main","notes":"Nota con puntuación: comprobación de inmutabilidad estricta.","repositoryCanonical":"C:\\\\Projects\\\\Buholex-rev\\\\WebBuholex","signerRole":"AUDITOR_TECNICO"},"dictamen":"DICTAMEN_UNICODE_VALIDADO","documentSha256":"f2da78da6e34b58e145fc3141881cc2189776b3ddc9ea7954c23c61c108b5f9b","executionAuthority":"NONE_AUDIT_ONLY","issuedAt":"2026-11-18T12:30:00.000Z","keyId":"ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445","phaseId":"SIG-03-A10.12.7-U3-A1-VECTOR-2","purpose":"TECHNICAL_AUDIT_REPORT_SIGNATURE","schemaVersion":"buholex-audit-sig-v1.1"}';
+    const EXPECTED_SIG_HEX =
+      "68ae3eeb1f175cd67e5907b7bae312eabd04cef641f6bce5c3cd078a86e821330b7152f427d9fce42e05b2e6e2a17f868042af7ae1497c8cbd6f60eafc1bfe0b";
+
+    const doc: TechnicalAuditDocument = {
+      phaseId: "SIG-03-A10.12.7-U3-A1-VECTOR-2",
+      auditName: "REPORTE DETERMINISTA: VERIFICACIÓN Y CANONICALIZACIÓN",
+      dictamen: "DICTAMEN_UNICODE_VALIDADO",
+      commitHead: "a85622736e817be920d3088b1da189b61a71a40e",
+      issuedAt: "2026-11-18T12:30:00.000Z",
+      documentContent: "Documento UTF-8 con tildes (áéíóú), eñes (ñ, Ñ) y caracteres especiales: ¡¿§¶•—",
+    };
+
+    const docSha256 = computeDocumentSha256(doc.documentContent);
+    expect(docSha256).toBe(EXPECTED_DOC_SHA256);
+
+    const envelope = signAuditReport({
+      document: doc,
+      privateKey: DETERMINISTIC_PRIV_PEM,
+      context: {
+        repositoryCanonical: "C:\\Projects\\Buholex-rev\\WebBuholex",
+        branch: "main",
+        signerRole: "AUDITOR_TECNICO",
+        notes: "Nota con puntuación: comprobación de inmutabilidad estricta.",
+      },
+    });
+
+    expect(envelope.keyId).toBe(EXPECTED_KEY_ID);
+    expect(envelope.canonicalPayloadJson).toBe(EXPECTED_CANONICAL_PAYLOAD);
+    expect(envelope.signatureHex).toBe(EXPECTED_SIG_HEX);
+
+    const verification = verifyAuditSignature({
+      envelope,
+      document: doc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(verification.valid).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // 31. Matriz de Tampering y Regresión contra Vectores Deterministas (U3-A1)
+  // -------------------------------------------------------------------------
+  it("Test 31: Matriz de Tampering: rejects all modifications fail-closed against deterministic vector", () => {
+    const DETERMINISTIC_PUB_PEM =
+      "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAtabc3upzSVxgp1eFixylwAlOWPGPgCWT0vTpQ0NHk6s=\n-----END PUBLIC KEY-----\n";
+    const EXPECTED_KEY_ID =
+      "ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445";
+    const EXPECTED_CANONICAL_PAYLOAD =
+      '{"auditName":"ASCII DETERMINISTIC VECTOR TEST","commitHead":"a85622736e817be920d3088b1da189b61a71a40e","context":{"branch":"main","repositoryCanonical":"C:\\\\Projects\\\\Buholex-rev\\\\WebBuholex","signerRole":"TECHNICAL_AUDITOR"},"dictamen":"DETERMINISTIC_VECTOR_VERIFIED","documentSha256":"08226efe81cb9e6d58dd0dd4166212b4b5d8dfd082b464188d21eb272814c359","executionAuthority":"NONE_AUDIT_ONLY","issuedAt":"2026-11-18T12:00:00.000Z","keyId":"ed25519-spki-sha256:3f2d96e255f7d7ddc60cdfe0e3cf678eb7d76266e83c748de4e5c15222989445","phaseId":"SIG-03-A10.12.7-U3-A1-VECTOR-1","purpose":"TECHNICAL_AUDIT_REPORT_SIGNATURE","schemaVersion":"buholex-audit-sig-v1.1"}';
+    const EXPECTED_SIG_HEX =
+      "f99da5c175565606fafe9386d64b55a68e9331f22416d4fbfdeedfd31f2ba7a5b702337cb1d58a804ca837f5164eb384f6683bb6668d436afcf40b6251b61c0d";
+
+    const validEnvelope: TechnicalAuditSignatureEnvelope = {
+      schemaVersion: "buholex-audit-sig-v1.1",
+      purpose: "TECHNICAL_AUDIT_REPORT_SIGNATURE",
+      executionAuthority: "NONE_AUDIT_ONLY",
+      algorithm: "Ed25519",
+      digestAlgorithm: "SHA-256",
+      keyId: EXPECTED_KEY_ID,
+      canonicalPayloadJson: EXPECTED_CANONICAL_PAYLOAD,
+      signatureHex: EXPECTED_SIG_HEX,
+    };
+
+    const validDoc: TechnicalAuditDocument = {
+      phaseId: "SIG-03-A10.12.7-U3-A1-VECTOR-1",
+      auditName: "ASCII DETERMINISTIC VECTOR TEST",
+      dictamen: "DETERMINISTIC_VECTOR_VERIFIED",
+      commitHead: "a85622736e817be920d3088b1da189b61a71a40e",
+      issuedAt: "2026-11-18T12:00:00.000Z",
+      documentContent: "ASCII Document Content for Deterministic Test Vector 1",
+    };
+
+    // 1. Alteración de contenido de documento -> DOCUMENT_DIGEST_MISMATCH
+    const tamperedDoc = { ...validDoc, documentContent: "Altered document content" };
+    const resDocTamper = verifyAuditSignature({
+      envelope: validEnvelope,
+      document: tamperedDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resDocTamper.valid).toBe(false);
+    if (!resDocTamper.valid) {
+      expect(resDocTamper.diagnosticCode).toBe("DOCUMENT_DIGEST_MISMATCH");
+    }
+
+    // 2. Alteración de firma -> SIGNATURE_VERIFICATION_FAILED
+    const tamperedSig = "0".repeat(128);
+    const resSigTamper = verifyAuditSignature({
+      envelope: { ...validEnvelope, signatureHex: tamperedSig },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resSigTamper.valid).toBe(false);
+    if (!resSigTamper.valid) {
+      expect(resSigTamper.diagnosticCode).toBe("SIGNATURE_VERIFICATION_FAILED");
+    }
+
+    // 3. keyId incorrecto en envelope -> KEY_ID_MISMATCH
+    const otherKeyId = "ed25519-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    const resKeyMismatch = verifyAuditSignature({
+      envelope: { ...validEnvelope, keyId: otherKeyId },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resKeyMismatch.valid).toBe(false);
+    if (!resKeyMismatch.valid) {
+      expect(resKeyMismatch.diagnosticCode).toBe("KEY_ID_MISMATCH");
+    }
+
+    // 4. Alteración de schemaVersion en payload -> CANONICAL_PAYLOAD_INVALID
+    const badVersionPayload = EXPECTED_CANONICAL_PAYLOAD.replace("buholex-audit-sig-v1.1", "buholex-audit-sig-v2.0");
+    const resBadVer = verifyAuditSignature({
+      envelope: { ...validEnvelope, canonicalPayloadJson: badVersionPayload },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resBadVer.valid).toBe(false);
+    if (!resBadVer.valid) {
+      expect(resBadVer.diagnosticCode).toBe("CANONICAL_PAYLOAD_INVALID");
+    }
+
+    // 5. Alteración de executionAuthority en payload -> CANONICAL_PAYLOAD_INVALID
+    const badAuthPayload = EXPECTED_CANONICAL_PAYLOAD.replace("NONE_AUDIT_ONLY", "FULL_OPERATOR");
+    const resBadAuth = verifyAuditSignature({
+      envelope: { ...validEnvelope, canonicalPayloadJson: badAuthPayload },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resBadAuth.valid).toBe(false);
+    if (!resBadAuth.valid) {
+      expect(resBadAuth.diagnosticCode).toBe("CANONICAL_PAYLOAD_INVALID");
+    }
+
+    // 6. Alteración de purpose en payload -> CANONICAL_PAYLOAD_INVALID
+    const badPurposePayload = EXPECTED_CANONICAL_PAYLOAD.replace("TECHNICAL_AUDIT_REPORT_SIGNATURE", "OPERATIONAL_SIGNATURE");
+    const resBadPurpose = verifyAuditSignature({
+      envelope: { ...validEnvelope, canonicalPayloadJson: badPurposePayload },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resBadPurpose.valid).toBe(false);
+    if (!resBadPurpose.valid) {
+      expect(resBadPurpose.diagnosticCode).toBe("CANONICAL_PAYLOAD_INVALID");
+    }
+
+    // 7. Alteración de espaciado en payload canónico -> CANONICAL_SERIALIZATION_MISMATCH
+    const spacedPayload = EXPECTED_CANONICAL_PAYLOAD.replace('{"auditName":', '{ "auditName": ');
+    const resSpaced = verifyAuditSignature({
+      envelope: { ...validEnvelope, canonicalPayloadJson: spacedPayload },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resSpaced.valid).toBe(false);
+    if (!resSpaced.valid) {
+      expect(resSpaced.diagnosticCode).toBe("CANONICAL_SERIALIZATION_MISMATCH");
+    }
+
+    // 8. Reordenamiento de claves en payload canónico -> CANONICAL_SERIALIZATION_MISMATCH
+    const parsedObj = JSON.parse(EXPECTED_CANONICAL_PAYLOAD) as Record<string, unknown>;
+    // Put schemaVersion first instead of auditName
+    const reordered: Record<string, unknown> = {
+      schemaVersion: parsedObj.schemaVersion,
+      ...parsedObj,
+    };
+    const reorderedJson = JSON.stringify(reordered);
+    const resReordered = verifyAuditSignature({
+      envelope: { ...validEnvelope, canonicalPayloadJson: reorderedJson },
+      document: validDoc,
+      publicKey: DETERMINISTIC_PUB_PEM,
+    });
+    expect(resReordered.valid).toBe(false);
+    if (!resReordered.valid) {
+      expect(resReordered.diagnosticCode).toBe("CANONICAL_SERIALIZATION_MISMATCH");
+    }
   });
 });
