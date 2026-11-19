@@ -23,7 +23,8 @@ beforeEach(() => {
 
 describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
   it("renders the dormant public interface securely without configured gateway", async () => {
-    render(<JurisprudencePage />);
+    const page = await JurisprudencePage();
+    render(page);
 
     // La interfaz muestra el título público real de jurisprudencia
     expect(screen.getByRole("heading", { name: "Jurisprudencia" })).toBeInTheDocument();
@@ -45,7 +46,8 @@ describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
   });
 
   it("remains safe and inactive even if the user attempts to search", async () => {
-    render(<JurisprudencePage />);
+    const page = await JurisprudencePage();
+    render(page);
 
     // Esperar a que pase el loading inicial
     expect(await screen.findByText("Búsqueda pública no disponible")).toBeInTheDocument();
@@ -69,7 +71,8 @@ describe("Phase 13.A.3: Jurisprudence Public Assembly", () => {
   });
 
   it("handles mode switching correctly between Search and Owl Analysis", async () => {
-    render(<JurisprudencePage />);
+    const page = await JurisprudencePage();
+    render(page);
 
     // Esperar a que pase el loading inicial de búsqueda
     expect(await screen.findByText("Búsqueda pública no disponible")).toBeInTheDocument();
