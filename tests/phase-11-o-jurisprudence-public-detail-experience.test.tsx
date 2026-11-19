@@ -485,6 +485,13 @@ describe(
       "app/api/admin/jurisprudence/governance/sources/route.ts",
       "app/api/admin/jurisprudence/publication/authorizations/commands/route.ts",
       "app/api/jurisprudence/interpret/route.ts",
+      "app/api/admin/hermes/resolutions/route.ts",
+      "app/api/workspace/conversation/route.ts",
+      "app/api/workspace/conversations/[conversationId]/messages/route.ts",
+      "app/api/workspace/conversations/[conversationId]/route.ts",
+      "app/api/workspace/conversations/route.ts",
+      "app/api/workspace/projects/[projectId]/route.ts",
+      "app/api/workspace/projects/route.ts",
       "app/auth/callback/route.ts",
       "app/auth/login/route.ts",
       "app/auth/logout/route.ts"
@@ -637,7 +644,10 @@ describe(
 
             expect(sitemap).not.toContain("[slug]");
             expect(sitemap).not.toContain("getBySlug");
-            expect(robots).toContain('disallow: "/"');
+            expect(robots).toContain('allow: "/"');
+            expect(robots).toContain('"/app/"');
+            expect(robots).toContain('"/admin/"');
+            expect(robots).not.toContain("[slug]");
           },
         );
 

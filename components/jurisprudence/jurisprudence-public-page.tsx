@@ -7,9 +7,18 @@ import { JurisprudenceAssistedDemo } from "./jurisprudence-assisted-demo";
 import { useState } from "react";
 import { JurisprudencePublicSearch, type JurisprudencePublicSearchAction } from "./jurisprudence-public-search";
 import { OwlAnalysisEntry } from "@/components/owl/owl-analysis-entry";
+import { buildLoginRedirect } from "@/lib/auth/return-to";
 import styles from "./jurisprudence.module.css";
 
-export function JurisprudencePublicPage({ searchGateway, searchAction }: { readonly searchGateway?: JurisprudencePublicSearchGateway; readonly searchAction?: JurisprudencePublicSearchAction } = {}) {
+export function JurisprudencePublicPage({
+  searchGateway,
+  searchAction,
+  isLocalDemo = false,
+}: {
+  readonly searchGateway?: JurisprudencePublicSearchGateway | undefined;
+  readonly searchAction?: JurisprudencePublicSearchAction | undefined;
+  readonly isLocalDemo?: boolean | undefined;
+} = {}) {
   const [mode, setMode] = useState<"search" | "analysis">("search");
 
   return (
@@ -59,6 +68,7 @@ export function JurisprudencePublicPage({ searchGateway, searchAction }: { reado
         <JurisprudencePublicSearch
           {...(searchGateway !== undefined ? { gateway: searchGateway } : {})}
           searchAction={searchAction}
+          isLocalDemo={isLocalDemo}
         />
       ) : (
         <div className={styles.container} style={{ padding: "clamp(40px, 6vw, 64px) 0" }}>
@@ -91,7 +101,61 @@ export function JurisprudencePublicPage({ searchGateway, searchAction }: { reado
         <div className={styles.container}>
           <p>CAPACIDADES AVANZADAS</p>
           <h2 id="intelligent-actions-title">Analizar exige cuenta, fuentes verificadas y control editorial</h2>
-          <div>{["Analizar una sentencia", "Comparar resoluciones", "Preguntar al Asistente", "Evaluar aplicabilidad"].map((label) => <Link key={label} href="/iniciar-sesion">{label}<span aria-hidden="true">→</span></Link>)}</div>
+          <div>
+            <a href="#buscar">
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <span>Analizar una sentencia</span>
+                <small style={{ color: "#a9cbff", fontSize: "0.75rem", fontWeight: 400, lineHeight: 1.4 }}>
+                  Selecciona primero una resolución del catálogo para iniciar su análisis asistido.
+                </small>
+              </div>
+              <span aria-hidden="true" style={{ alignSelf: "center", marginLeft: "12px" }}>↓</span>
+            </a>
+
+            <div
+              aria-disabled="true"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "20px",
+                borderRight: "1px solid rgb(255 255 255 / 25%)",
+                borderBottom: "1px solid rgb(255 255 255 / 25%)",
+                color: "rgb(255 255 255 / 55%)",
+                fontWeight: 800,
+              }}
+            >
+              <span>Comparar resoluciones</span>
+              <span className={styles.futureBadge}>Próximamente</span>
+            </div>
+
+            <Link href={buildLoginRedirect("/app/asistente")}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <span>Preguntar al Asistente</span>
+                <small style={{ color: "#a9cbff", fontSize: "0.75rem", fontWeight: 400, lineHeight: 1.4 }}>
+                  Accede a MisharuDeep en tu espacio privado para realizar una consulta independiente.
+                </small>
+              </div>
+              <span aria-hidden="true" style={{ alignSelf: "center", marginLeft: "12px" }}>→</span>
+            </Link>
+
+            <div
+              aria-disabled="true"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "20px",
+                borderRight: "1px solid rgb(255 255 255 / 25%)",
+                borderBottom: "1px solid rgb(255 255 255 / 25%)",
+                color: "rgb(255 255 255 / 55%)",
+                fontWeight: 800,
+              }}
+            >
+              <span>Evaluar aplicabilidad</span>
+              <span className={styles.futureBadge}>Próximamente</span>
+            </div>
+          </div>
         </div>
       </section>
       <div className={styles.container}><JurisprudenceAssistedDemo /></div>

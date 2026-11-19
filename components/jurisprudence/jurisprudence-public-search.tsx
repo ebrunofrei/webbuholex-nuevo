@@ -64,9 +64,11 @@ const notConfiguredResponse: JurisprudencePublicSearchResponse = {
 export function JurisprudencePublicSearch({
   gateway = unconfiguredJurisprudencePublicSearchGateway,
   searchAction,
+  isLocalDemo = false,
 }: {
   readonly gateway?: JurisprudencePublicSearchGateway;
   readonly searchAction?: JurisprudencePublicSearchAction | undefined;
+  readonly isLocalDemo?: boolean | undefined;
 }) {
   const [form, setForm] = useState(emptyForm);
   const [state, setState] = useState<UiState>(
@@ -208,6 +210,20 @@ export function JurisprudencePublicSearch({
   return (
     <section id="buscar" className={styles.catalogSection} aria-labelledby="search-title">
       <div className={styles.container}>
+        {isLocalDemo ? (
+          <aside
+            className={styles.noticeBanner}
+            role="note"
+            aria-label="Aviso de catálogo de desarrollo"
+          >
+            <strong>MODO DE DESARROLLO LOCAL.</strong>
+            <p>
+              Los resultados corresponden a un catálogo de prueba de tres
+              resoluciones y no representan la base jurisprudencial completa de
+              BúhoLex.
+            </p>
+          </aside>
+        ) : null}
         <div className={styles.catalogHeader}>
           <div className={styles.catalogIntro}>
             <p>CONSULTA ESTRUCTURADA</p>

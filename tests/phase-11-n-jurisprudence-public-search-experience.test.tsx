@@ -25,7 +25,6 @@ import type {
   JurisprudencePublicSearchQuery,
   JurisprudencePublicSearchResponse,
 } from "@/types/jurisprudence-public-search-gateway";
-import type { JurisprudencePublicDetailDto } from "@/types/jurisprudence";
 
 const fictitiousItem: JurisprudencePublicSearchItem = {
   slug: "resolucion-ficticia-11n-001",
@@ -638,6 +637,13 @@ describe("fase 11.N: experiencia pública controlada de búsqueda jurisprudencia
       "app/api/admin/jurisprudence/governance/sources/route.ts",
       "app/api/admin/jurisprudence/publication/authorizations/commands/route.ts",
       "app/api/jurisprudence/interpret/route.ts",
+      "app/api/admin/hermes/resolutions/route.ts",
+      "app/api/workspace/conversation/route.ts",
+      "app/api/workspace/conversations/[conversationId]/messages/route.ts",
+      "app/api/workspace/conversations/[conversationId]/route.ts",
+      "app/api/workspace/conversations/route.ts",
+      "app/api/workspace/projects/[projectId]/route.ts",
+      "app/api/workspace/projects/route.ts",
       "app/auth/callback/route.ts",
       "app/auth/login/route.ts",
       "app/auth/logout/route.ts"

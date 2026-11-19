@@ -19,12 +19,16 @@ vi.mock(
 
 describe("interfaces jurisprudenciales", () => {
   it("informa que el buscador no está habilitado y mantiene el estado dormant", async () => {
-    const { container } = render(<JurisprudencePage />);
+    const page = await JurisprudencePage();
+    const { container } = render(page);
     expect(screen.getByRole("heading", { name: /^Jurisprudencia$/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/Buscar en jurisprudencia/i)).toBeInTheDocument();
 
+    expect(await screen.findByText(/búsqueda pública no disponible/i)).toBeInTheDocument();
+
     const action = screen.getByRole("button", { name: "BUSCAR" });
-    await import("@testing-library/react").then(({ waitFor }) => waitFor(() => expect(action).not.toBeDisabled()));
+    const { waitFor } = await import("@testing-library/react");
+    await waitFor(() => expect(action).not.toBeDisabled());
 
     fireEvent.click(action);
 
