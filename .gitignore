@@ -16,6 +16,9 @@ coverage/
 # Additional required exclusions
 out/
 tests/e2e/artifacts/
+test-results/
+playwright-report/
+blob-report/
 .env.*
 .DS_Store
 Thumbs.db

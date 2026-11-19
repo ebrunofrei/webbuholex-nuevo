@@ -11,7 +11,7 @@ export default defineConfig({
         external: [/^node:sqlite$/],
       },
     },
-    exclude: [...configDefaults.exclude, "tests/physical/**"],
+    exclude: [...configDefaults.exclude, "tests/physical/**", "e2e/**"],
   },
   resolve: { alias: { "@": new URL(".", import.meta.url).pathname } },
 });
