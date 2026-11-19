@@ -252,6 +252,90 @@
   font-size: 0.75rem;
 }
 
+/* Jurisprudence Reconciliation Status (EVII-04-FRONTEND-POST-TX3-01) */
+.reconciliationStatus {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.statusBadgeMatched {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background-color: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+  letter-spacing: 0.02em;
+}
+
+.statusBadgeAmbiguous {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background-color: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  letter-spacing: 0.02em;
+}
+
+.statusBadgeUnverified {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background-color: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  letter-spacing: 0.02em;
+}
+
+.provenanceDetails {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.725rem;
+  color: #334155;
+  background-color: #ffffff;
+  padding: 0.3rem 0.5rem;
+  border-radius: 4px;
+  border: 1px solid #e2e8f0;
+}
+
+.reconciliationDisclaimer {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--bl-muted, #64748b);
+  font-style: italic;
+  line-height: 1.35;
+}
+
+.canonicalRecordLink {
+  color: var(--bl-blue, #0757c8);
+  text-decoration: underline;
+  align-self: flex-start;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.canonicalRecordLink:hover {
+  color: #1d4ed8;
+}
+
 /* Metadata Footer */
 .metadataFooter {
   display: flex;

@@ -3,7 +3,10 @@ import "@testing-library/jest-dom";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { SafeRichText, isSafeUrl } from "../components/workspace/cognitive/safe-rich-text";
-import { CognitiveMessageCard } from "../components/workspace/cognitive/cognitive-message-card";
+import {
+  CognitiveMessageCard,
+  isSafeCanonicalPath,
+} from "../components/workspace/cognitive/cognitive-message-card";
 import { ConsultationStarters } from "../components/workspace/cognitive/consultation-starters";
 import { HermesAssistantInterface } from "../components/workspace/hermes-assistant-interface";
 import type { WorkspaceAssistantResponseContentDto } from "../lib/workspace/hermes-client-types";
@@ -1475,5 +1478,617 @@ describe("EVII-04-COGNITIVE-UI-01A: Assistant Interface Integration with Starter
     expect(screen.queryByText("Resolución sintética exclusiva de Hilo 1")).not.toBeInTheDocument();
     expect(screen.queryByText(/TEST-HILO1-999/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Referencias citadas/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("EVII-04-FRONTEND-POST-TX3-01: Jurisprudence Reconciliation Presentation", () => {
+  it("A: renders matched reconciliation status, authentic provenance details and canonical public record link", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación fundamentada en jurisprudencia cotejada.",
+      citations: [
+        {
+          title: "Casación Laboral 1234-2022 Lima",
+          documentNumber: "CAS-1234-2022-LIMA",
+          year: 2022,
+          source: "Corte Suprema de Justicia",
+          url: "https://buholex.com/jurisprudencia/casacion-1234-2022-lima",
+          excerpt: "El despido sin causa objetiva genera derecho indemnizatorio.",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "casacion-1234-2022-lima",
+            canonicalPath: "/jurisprudencia/casacion-1234-2022-lima",
+            title: "Casación Laboral 1234-2022 Lima",
+            caseNumber: "EXP-1234-2022-0-5001-SU-LA-01",
+            resolutionNumber: "CAS. LAB. 1234-2022",
+            institutionName: "Poder Judicial del Perú",
+            issuingBody: "Segunda Sala de Derecho Constitucional y Social Transitoria",
+            issuedAt: "2022-09-15",
+            publicSourceUrl: "https://buholex.com/jurisprudencia/casacion-1234-2022-lima",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    // Provenance badge and status
+    expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+
+    // Authentic details from provenance DTO
+    expect(screen.getByText(/Expediente: EXP-1234-2022-0-5001-SU-LA-01/)).toBeInTheDocument();
+    expect(screen.getByText(/Resolución: CAS\. LAB\. 1234-2022/)).toBeInTheDocument();
+    expect(screen.getByText(/Órgano: Segunda Sala de Derecho Constitucional y Social Transitoria/)).toBeInTheDocument();
+    expect(screen.getByText(/Fecha: 2022-09-15/)).toBeInTheDocument();
+
+    // Canonical link to official public record
+    const canonicalLink = screen.getByRole("link", { name: /Ver registro en jurisprudencia pública/i });
+    expect(canonicalLink).toHaveAttribute("href", "/jurisprudencia/casacion-1234-2022-lima");
+    expect(canonicalLink).toHaveAttribute("target", "_blank");
+    expect(canonicalLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    // Factual non-judicial disclaimer
+    expect(
+      screen.getByText(/La cita y su correspondencia con el caso no constituyen certificación judicial\./)
+    ).toBeInTheDocument();
+
+    // Header notice for all-matched citations
+    expect(
+      screen.getByText("Referencias cotejadas con la base jurisprudencial pública; no constituyen certificación judicial.")
+    ).toBeInTheDocument();
+  });
+
+  it("B: renders unverified citation display with neutral status badge when evidenceMatchStatus is UNVERIFIED_CLAIM", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación con cita no cotejada.",
+      citations: [
+        {
+          title: "Resolución sin registro público",
+          documentNumber: "UNV-999-2023",
+          year: 2023,
+          source: "Fuente Incierta",
+          evidenceMatchStatus: "UNVERIFIED_CLAIM",
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    expect(screen.getByText("Referencia no cotejada con repositorio público")).toBeInTheDocument();
+    expect(screen.queryByText("Registro cotejado en repositorio público")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Expediente:/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+
+    // Header disclaimer preserved
+    expect(
+      screen.getByText("Referencia citada por el asistente; no cotejada con una fuente primaria.")
+    ).toBeInTheDocument();
+  });
+
+  it("C: handles mixed reconciliation outcomes and preserves neutral header disclaimer", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación con citas mixtas.",
+      citations: [
+        {
+          title: "Cita Cotejada Oficial",
+          documentNumber: "EXP-MATCHED-001",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "cita-cotejada-001",
+            canonicalPath: "/jurisprudencia/cita-cotejada-001",
+            title: "Cita Cotejada Oficial",
+            caseNumber: "EXP-MATCHED-001",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+        {
+          title: "Cita No Cotejada",
+          documentNumber: "EXP-UNV-002",
+          evidenceMatchStatus: "UNVERIFIED_CLAIM",
+        },
+        {
+          title: "Cita con Coincidencia Múltiple",
+          documentNumber: "EXP-AMB-003",
+          evidenceMatchStatus: "AMBIGUOUS_MATCH",
+        },
+      ],
+    };
+
+    const { container } = render(<CognitiveMessageCard turnSequence={4} response={response} />);
+
+    // Header notice MUST preserve neutral unverified disclaimer (Rule 11 & 12)
+    expect(
+      screen.getByText("Referencia citada por el asistente; no cotejada con una fuente primaria.")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Referencias cotejadas con la base jurisprudencial pública; no constituyen certificación judicial.")
+    ).not.toBeInTheDocument();
+
+    // Citation 1: Matched
+    expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+
+    // Citation 2: Unverified
+    expect(screen.getByText("Referencia no cotejada con repositorio público")).toBeInTheDocument();
+
+    // Citation 3: Ambiguous
+    expect(screen.getByText("Coincidencia múltiple en repositorio público")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Se requiere número de resolución específico para individualizarla\./)
+    ).toBeInTheDocument();
+
+    // Citation ordering (1, 2, 3) preserved
+    const cards = container.querySelectorAll("[class*='citationCard']");
+    expect(cards).toHaveLength(3);
+    expect(within(cards[0] as HTMLElement).getByText("Cita Cotejada Oficial")).toBeInTheDocument();
+    expect(within(cards[1] as HTMLElement).getByText("Cita No Cotejada")).toBeInTheDocument();
+    expect(within(cards[2] as HTMLElement).getByText("Cita con Coincidencia Múltiple")).toBeInTheDocument();
+  });
+
+  it("D: handles missing / omitted evidenceMatchStatus gracefully without fabricating badges", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación con cita tradicional sin estado de reconciliación.",
+      citations: [
+        {
+          title: "Resolución histórica",
+          documentNumber: "HIST-001",
+        },
+      ],
+    };
+
+    const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    expect(screen.getByText("Resolución histórica")).toBeInTheDocument();
+    expect(
+      screen.getByText("Referencia citada por el asistente; no cotejada con una fuente primaria.")
+    ).toBeInTheDocument();
+
+    // Zero reconciliation badges fabricated
+    expect(container.querySelectorAll("[class*='reconciliationStatus']").length).toBe(0);
+    expect(screen.queryByText(/Registro cotejado/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Referencia no cotejada/i)).not.toBeInTheDocument();
+  });
+
+  it("E: fails closed when evidenceMatchStatus is MATCHED_PUBLIC_RECORD but provenance is missing", () => {
+    const responseMissingProv: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta con datos de reconciliación corruptos o incompletos.",
+      citations: [
+        {
+          title: "Cita con flag matched pero sin provenance",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: undefined,
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={responseMissingProv} />);
+
+    // Fails closed to unverified indicator without matched badge
+    expect(screen.queryByText("Registro cotejado en repositorio público")).not.toBeInTheDocument();
+    expect(screen.getByText("Referencia sin evidencia de cotejo válida")).toBeInTheDocument();
+    expect(
+      screen.getByText("Referencia citada por el asistente; no cotejada con una fuente primaria.")
+    ).toBeInTheDocument();
+  });
+
+  it("F: preserves simulation banner simultaneously with matched reconciliation", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta simulada con cita cotejada.",
+      technicalMetadata: {
+        simulated: true,
+      },
+      citations: [
+        {
+          title: "Casación Simulada Cotejada",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "cas-sim-01",
+            canonicalPath: "/jurisprudencia/cas-sim-01",
+            title: "Casación Simulada Cotejada",
+            caseNumber: "EXP-SIM-01",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    // Both simulation banner and matched reconciliation status must coexist without overriding
+    expect(screen.getByTestId("simulator-label")).toBeInTheDocument();
+    expect(screen.getByText(/Simulación de desarrollo \(Modo simulado\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+    expect(screen.getByText(/Expediente: EXP-SIM-01/)).toBeInTheDocument();
+  });
+
+  it("G: preserves safe citation link sanitization and canonical link security", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Respuesta con URLs verificadas y enlaces canónicos.",
+      citations: [
+        {
+          title: "Cita con URL insegura pero con canonicalPath seguro",
+          url: "javascript:alert('pwned')",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "slug-seguro",
+            canonicalPath: "/jurisprudencia/slug-seguro",
+            title: "Título Seguro",
+            caseNumber: "EXP-SAFE-01",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+        {
+          title: "Cita con canonicalPath malicioso",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "alien-slug",
+            canonicalPath: "javascript:evil()",
+            title: "Título Malicioso",
+            caseNumber: "EXP-EVIL-01",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+      ],
+    };
+
+    const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    // Insecure citation url must NOT produce anchor
+    expect(screen.queryByRole("link", { name: /Abrir enlace de referencia/i })).not.toBeInTheDocument();
+
+    // Safe canonical link must be rendered
+    const safeCanonical = screen.getByRole("link", { name: /Ver registro en jurisprudencia pública/i });
+    expect(safeCanonical).toHaveAttribute("href", "/jurisprudencia/slug-seguro");
+
+    // Insecure canonicalPath must NOT produce anchor
+    const allLinks = container.querySelectorAll("a");
+    expect(allLinks).toHaveLength(1); // Only the single safe canonical link exists
+  });
+
+  it("H: preserves technical model metadata and usage tags when reconciliation is present", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación con metadatos técnicos y reconciliación.",
+      providerModel: {
+        provider: "openai",
+        model: "gpt-6.1-sol",
+      },
+      usage: {
+        promptTokens: 120,
+        completionTokens: 80,
+        totalTokens: 200,
+      },
+      citations: [
+        {
+          title: "Cita reconciliada con metadatos",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "slug-meta",
+            canonicalPath: "/jurisprudencia/slug-meta",
+            title: "Cita reconciliada con metadatos",
+            caseNumber: "EXP-META-01",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    expect(screen.getByText(/Modelo: openai \/ gpt-6\.1-sol/)).toBeInTheDocument();
+    expect(screen.getByText(/· 200 tokens/)).toBeInTheDocument();
+    expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+  });
+
+  it("I: strictly prevents decorative or authoritative verification badges without factual grounding", () => {
+    const response: WorkspaceAssistantResponseContentDto = {
+      assistantText: "Orientación jurídica con verificación de sobriedad terminológica.",
+      citations: [
+        {
+          title: "Casación 999-2022",
+          evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+          provenance: {
+            canonicalSlug: "cas-999-2022",
+            canonicalPath: "/jurisprudencia/cas-999-2022",
+            title: "Casación 999-2022",
+            caseNumber: "EXP-999",
+            sourceKind: "jurisprudencia_public_projection",
+            recordFoundInPublicProjection: true,
+            passageIndependentlyVerified: false,
+            legalClaimSupportedByPassage: false,
+          },
+        },
+      ],
+    };
+
+    render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+    // Prohibited decorative or misleading trust badges
+    expect(screen.queryByText("VERIFIED")).not.toBeInTheDocument();
+    expect(screen.queryByText("OFFICIAL SOURCE VERIFIED")).not.toBeInTheDocument();
+    expect(screen.queryByText("GROUNDING PASSED")).not.toBeInTheDocument();
+    expect(screen.queryByText("CERTIFICADO")).not.toBeInTheDocument();
+    expect(screen.queryByText("VINCULANTE")).not.toBeInTheDocument();
+    expect(screen.queryByText("SENTENCIA DEFINITIVA")).not.toBeInTheDocument();
+
+    // SOBER factual label ONLY
+    expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+  });
+});
+
+describe("EVII-04-FRONTEND-POST-TX3-01-R1: Canonical Jurisprudence Path Hardening", () => {
+  describe("1. isSafeCanonicalPath Validator Matrix", () => {
+    it("accepts valid canonical jurisprudence paths matching route contract", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/casacion-1234-2022-lima")).toBe(true);
+      expect(isSafeCanonicalPath("/jurisprudencia/tc-0001-2021-aa")).toBe(true);
+      expect(isSafeCanonicalPath("/jurisprudencia/res-123")).toBe(true);
+      expect(isSafeCanonicalPath("/jurisprudencia/pleno-jurisdiccional-laboral-2024")).toBe(true);
+    });
+
+    it("rejects dot-segment path traversal attacks", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/../admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/..")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/../")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/./admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/casacion-1234/../admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/.../admin")).toBe(false);
+    });
+
+    it("rejects percent-encoded path traversal attacks (%2e%2e, %2E%2E)", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/%2e%2e/admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%2E%2E/admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%2e%2e%2fadmin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%2e/admin")).toBe(false);
+    });
+
+    it("rejects percent-encoded path delimiters (%2F, %2f, %5C, %5c)", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/%2F%2Fevil")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%2f%2fevil")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%5C%5Cevil")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/%5c%5cevil")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/slug%2fadmin")).toBe(false);
+    });
+
+    it("rejects backslashes and backslash normalization attempts", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/\\..\\admin")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/\\admin")).toBe(false);
+      expect(isSafeCanonicalPath("\\jurisprudencia\\casacion-1234")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/slug\\extra")).toBe(false);
+    });
+
+    it("rejects protocol-relative paths and external schemes", () => {
+      expect(isSafeCanonicalPath("//jurisprudencia/casacion-1234")).toBe(false);
+      expect(isSafeCanonicalPath("//evil.com/jurisprudencia/casacion-1234")).toBe(false);
+      expect(isSafeCanonicalPath("https://buholex.com/jurisprudencia/casacion-1234")).toBe(false);
+      expect(isSafeCanonicalPath("http://buholex.com/jurisprudencia/casacion-1234")).toBe(false);
+      expect(isSafeCanonicalPath("javascript:alert(1)")).toBe(false);
+      expect(isSafeCanonicalPath("data:text/html,evil")).toBe(false);
+    });
+
+    it("rejects query string and hash fragment manipulations", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/casacion-1234?admin=true")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/casacion-1234#section")).toBe(false);
+      expect(isSafeCanonicalPath("/jurisprudencia/casacion-1234?#")).toBe(false);
+    });
+
+    it("rejects malformed slugs, uppercase, extra segments, or length boundary violations", () => {
+      expect(isSafeCanonicalPath("/jurisprudencia/")).toBe(false); // empty slug
+      expect(isSafeCanonicalPath("/jurisprudencia/ab")).toBe(false); // length 2 < 3
+      expect(isSafeCanonicalPath(`/jurisprudencia/${"a".repeat(181)}`)).toBe(false); // length 181 > 180
+      expect(isSafeCanonicalPath("/jurisprudencia/CASACION-1234")).toBe(false); // uppercase
+      expect(isSafeCanonicalPath("/jurisprudencia/slug/extra-segment")).toBe(false); // extra segment
+      expect(isSafeCanonicalPath("/jurisprudencia/-leading-hyphen")).toBe(false); // leading hyphen
+      expect(isSafeCanonicalPath("/jurisprudencia/trailing-hyphen-")).toBe(false); // trailing hyphen
+      expect(isSafeCanonicalPath("/jurisprudencia/double--hyphen")).toBe(false); // double hyphen
+      expect(isSafeCanonicalPath("")).toBe(false);
+      expect(isSafeCanonicalPath(null)).toBe(false);
+      expect(isSafeCanonicalPath(undefined)).toBe(false);
+    });
+  });
+
+  describe("2. Component Integration: Defense Against Path Traversal in CognitiveMessageCard", () => {
+    it("suppresses canonical link for /jurisprudencia/../admin while preserving reconciliation status", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación con intento de dot-segment traversal en canonicalPath.",
+        citations: [
+          {
+            title: "Cita con Traversal de Segmentos",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "dot-segment-traversal",
+              canonicalPath: "/jurisprudencia/../admin",
+              title: "Cita con Traversal de Segmentos",
+              caseNumber: "EXP-DOT-01",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      // Reconciliation status and authentic details MUST be preserved
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+      expect(screen.getByText(/Expediente: EXP-DOT-01/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/La cita y su correspondencia con el caso no constituyen certificación judicial\./)
+      ).toBeInTheDocument();
+
+      // Canonical link must NOT be rendered
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+      expect(container.querySelectorAll("a").length).toBe(0);
+    });
+
+    it("suppresses canonical link for /jurisprudencia/%2e%2e/admin while preserving reconciliation status", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación con intento de encoded traversal en canonicalPath.",
+        citations: [
+          {
+            title: "Cita con Encoded Traversal",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "encoded-traversal",
+              canonicalPath: "/jurisprudencia/%2e%2e/admin",
+              title: "Cita con Encoded Traversal",
+              caseNumber: "EXP-ENC-01",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+      expect(container.querySelectorAll("a").length).toBe(0);
+    });
+
+    it("suppresses canonical link for /jurisprudencia/%2F%2Fevil while preserving reconciliation status", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación con intento de encoded delimiter en canonicalPath.",
+        citations: [
+          {
+            title: "Cita con Encoded Delimiter",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "encoded-delimiter",
+              canonicalPath: "/jurisprudencia/%2F%2Fevil",
+              title: "Cita con Encoded Delimiter",
+              caseNumber: "EXP-DELIM-01",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+      expect(container.querySelectorAll("a").length).toBe(0);
+    });
+
+    it("suppresses canonical link for /jurisprudencia/\\..\\admin while preserving reconciliation status", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación con intento de backslash traversal en canonicalPath.",
+        citations: [
+          {
+            title: "Cita con Backslash Traversal",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "backslash-traversal",
+              canonicalPath: "/jurisprudencia/\\..\\admin",
+              title: "Cita con Backslash Traversal",
+              caseNumber: "EXP-SLASH-01",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+      expect(container.querySelectorAll("a").length).toBe(0);
+    });
+
+    it("suppresses canonical link for protocol-relative // URLs while preserving reconciliation status", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación con protocolo relativo en canonicalPath.",
+        citations: [
+          {
+            title: "Cita con Protocolo Relativo",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "protocol-relative",
+              canonicalPath: "//jurisprudencia/casacion-1234-2022-lima",
+              title: "Cita con Protocolo Relativo",
+              caseNumber: "EXP-PROTO-01",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      const { container } = render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+      expect(container.querySelectorAll("a").length).toBe(0);
+    });
+
+    it("preserves simulation banner and prevents legal elevation even when traversal attack is present", () => {
+      const response: WorkspaceAssistantResponseContentDto = {
+        assistantText: "Orientación en simulación con canonicalPath malicioso.",
+        technicalMetadata: {
+          simulated: true,
+        },
+        citations: [
+          {
+            title: "Cita Simulada con Traversal",
+            evidenceMatchStatus: "MATCHED_PUBLIC_RECORD",
+            provenance: {
+              canonicalSlug: "traversal-sim",
+              canonicalPath: "/jurisprudencia/../admin",
+              title: "Cita Simulada con Traversal",
+              caseNumber: "EXP-SIM-TRAV",
+              sourceKind: "jurisprudencia_public_projection",
+              recordFoundInPublicProjection: true,
+              passageIndependentlyVerified: false,
+              legalClaimSupportedByPassage: false,
+            },
+          },
+        ],
+      };
+
+      render(<CognitiveMessageCard turnSequence={2} response={response} />);
+
+      // Simulation banner preserved
+      expect(screen.getByTestId("simulator-label")).toBeInTheDocument();
+      expect(screen.getByText(/Simulación de desarrollo \(Modo simulado\)/i)).toBeInTheDocument();
+
+      // Zero decorative/authoritative badges
+      expect(screen.queryByText("VERIFIED")).not.toBeInTheDocument();
+      expect(screen.queryByText("VINCULANTE")).not.toBeInTheDocument();
+
+      // Factual badge only
+      expect(screen.getByText("Registro cotejado en repositorio público")).toBeInTheDocument();
+
+      // No anchor rendered
+      expect(screen.queryByRole("link", { name: /Ver registro en jurisprudencia pública/i })).not.toBeInTheDocument();
+    });
   });
 });

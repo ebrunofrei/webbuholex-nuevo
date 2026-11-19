@@ -2,6 +2,55 @@ import type { WorkspaceAssistantResponseContentDto } from "@/lib/workspace/herme
 import { SafeRichText, isSafeUrl } from "./safe-rich-text";
 import styles from "./cognitive-message.module.css";
 
+/**
+ * Validates that a canonical path strictly adheres to the public jurisprudence route contract.
+ *
+ * Route contract: /jurisprudencia/<slug>
+ * Where <slug> satisfies jurisprudencePublicSlugSchema:
+ * - Lowercase alphanumeric with single hyphen separators: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+ * - Length between 3 and 180 characters.
+ *
+ * Strictly rejects:
+ * - Path traversal (dot segments e.g. /../, /..)
+ * - Encoded path traversal (%2e%2e, %2E%2E)
+ * - Encoded delimiters (%2f, %2F, %5c, %5C)
+ * - Backslashes (\) and backslash normalization
+ * - Protocol-relative paths (//)
+ * - External schemes and origins (http:, https:, javascript:, data:)
+ * - Query strings (?) and hash fragments (#)
+ * - Extra path segments or trailing slashes
+ * - Malformed, empty, or non-string inputs
+ */
+export function isSafeCanonicalPath(path: string | undefined | null): boolean {
+  if (!path || typeof path !== "string") {
+    return false;
+  }
+  const trimmed = path.trim();
+  if (trimmed.length < 19 || trimmed.length > 196) {
+    return false;
+  }
+
+  // Reject backslashes, percent encodings, queries, hashes, or protocol-relative prefixes
+  if (
+    trimmed.includes("\\") ||
+    trimmed.includes("%") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.startsWith("//")
+  ) {
+    return false;
+  }
+
+  // Enforce exact route shape: /jurisprudencia/<canonical-slug>
+  const match = /^\/jurisprudencia\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(trimmed);
+  if (!match || !match[1]) {
+    return false;
+  }
+
+  const slug = match[1];
+  return slug.length >= 3 && slug.length <= 180;
+}
+
 export interface CognitiveMessageCardProps {
   readonly turnSequence: number;
   readonly response?: WorkspaceAssistantResponseContentDto | undefined;
@@ -66,7 +115,7 @@ export function CognitiveMessageCard({
         <SafeRichText text={assistantText} />
       </div>
 
-      {/* 4. Citations Box with Neutral Provenance Notice */}
+      {/* 4. Citations Box with Neutral Provenance Notice & Reconciliation Status */}
       {citations.length > 0 && (
         <div className={styles.citationsBox}>
           <div className={styles.citationsHeader}>
@@ -74,12 +123,25 @@ export function CognitiveMessageCard({
               Referencias citadas por el asistente ({citations.length})
             </h4>
             <p className={styles.citationProvenanceNotice}>
-              Referencia citada por el asistente; no cotejada con una fuente primaria.
+              {citations.some(
+                (cite) =>
+                  cite.evidenceMatchStatus !== "MATCHED_PUBLIC_RECORD" ||
+                  !cite.provenance ||
+                  cite.provenance.recordFoundInPublicProjection !== true
+              )
+                ? "Referencia citada por el asistente; no cotejada con una fuente primaria."
+                : "Referencias cotejadas con la base jurisprudencial pública; no constituyen certificación judicial."}
             </p>
           </div>
 
           {citations.map((cite, index) => {
             const hasSafeUrl = isSafeUrl(cite.url);
+            const isMatched =
+              cite.evidenceMatchStatus === "MATCHED_PUBLIC_RECORD" &&
+              cite.provenance?.recordFoundInPublicProjection === true;
+            const hasSafeCanonical =
+              isMatched && isSafeCanonicalPath(cite.provenance?.canonicalPath);
+
             return (
               <div key={index} className={styles.citationCard}>
                 <span className={styles.citationTitle}>{cite.title}</span>
@@ -104,6 +166,81 @@ export function CognitiveMessageCard({
                   >
                     Abrir enlace de referencia ↗
                   </a>
+                )}
+
+                {/* Jurisprudence Reconciliation Status & Authentic Provenance (EVII-04-FRONTEND-POST-TX3-01) */}
+                {isMatched && cite.provenance && (
+                  <div
+                    className={styles.reconciliationStatus}
+                    data-status="matched"
+                  >
+                    <span className={styles.statusBadgeMatched}>
+                      Registro cotejado en repositorio público
+                    </span>
+                    <div className={styles.provenanceDetails}>
+                      <span>Expediente: {cite.provenance.caseNumber}</span>
+                      {cite.provenance.resolutionNumber && (
+                        <span>Resolución: {cite.provenance.resolutionNumber}</span>
+                      )}
+                      {cite.provenance.issuingBody && (
+                        <span>Órgano: {cite.provenance.issuingBody}</span>
+                      )}
+                      {cite.provenance.issuedAt && (
+                        <span>Fecha: {cite.provenance.issuedAt}</span>
+                      )}
+                    </div>
+                    <p className={styles.reconciliationDisclaimer}>
+                      Registro localizado en la base pública de jurisprudencia de BúhoLex. La cita y su correspondencia con el caso no constituyen certificación judicial.
+                    </p>
+                    {hasSafeCanonical && (
+                      <a
+                        href={cite.provenance.canonicalPath}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={styles.canonicalRecordLink}
+                      >
+                        Ver registro en jurisprudencia pública ↗
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {cite.evidenceMatchStatus === "MATCHED_PUBLIC_RECORD" &&
+                  (!cite.provenance ||
+                    cite.provenance.recordFoundInPublicProjection !== true) && (
+                    <div
+                      className={styles.reconciliationStatus}
+                      data-status="unverified"
+                    >
+                      <span className={styles.statusBadgeUnverified}>
+                        Referencia sin evidencia de cotejo válida
+                      </span>
+                    </div>
+                  )}
+
+                {cite.evidenceMatchStatus === "AMBIGUOUS_MATCH" && (
+                  <div
+                    className={styles.reconciliationStatus}
+                    data-status="ambiguous"
+                  >
+                    <span className={styles.statusBadgeAmbiguous}>
+                      Coincidencia múltiple en repositorio público
+                    </span>
+                    <p className={styles.reconciliationDisclaimer}>
+                      La referencia coincide con múltiples registros en el repositorio público. Se requiere número de resolución específico para individualizarla.
+                    </p>
+                  </div>
+                )}
+
+                {cite.evidenceMatchStatus === "UNVERIFIED_CLAIM" && (
+                  <div
+                    className={styles.reconciliationStatus}
+                    data-status="unverified"
+                  >
+                    <span className={styles.statusBadgeUnverified}>
+                      Referencia no cotejada con repositorio público
+                    </span>
+                  </div>
                 )}
               </div>
             );
