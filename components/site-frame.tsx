@@ -14,6 +14,7 @@ export function SiteFrame({ children }: { children: React.ReactNode }) {
   const isEditorial = pathname.startsWith("/editorial/");
   const isIntelligentPreview = pathname === "/asistente" || pathname.startsWith("/asistente/");
   const hasPublicShell = !isPortal && !isAuth && !isWorkspace && !isEditorial && !isIntelligentPreview;
+  const hasPublicFooter = !isAuth && !isWorkspace && !isEditorial && !isIntelligentPreview;
 
   return (
     <>
@@ -21,7 +22,7 @@ export function SiteFrame({ children }: { children: React.ReactNode }) {
       {isAuth ? <AuthHeader /> : null}
       {isIntelligentPreview ? <IntelligentPreviewHeader /> : null}
       <main id="contenido">{children}</main>
-      {hasPublicShell ? <SiteFooter /> : null}
+      {hasPublicFooter ? <SiteFooter /> : null}
     </>
   );
 }

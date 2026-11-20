@@ -7,11 +7,12 @@ const routeState = vi.hoisted(() => ({ pathname: "/" }));
 vi.mock("next/navigation", () => ({ usePathname: () => routeState.pathname }));
 
 describe("marco global por zona", () => {
-  it("retira menú y footer del portal raíz", () => {
+  it("retira menú pero mantiene el footer institucional en el portal raíz", () => {
     routeState.pathname = "/";
     render(<SiteFrame><p>Portal</p></SiteFrame>);
     expect(screen.queryByRole("navigation", { name: "Navegación pública" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
+    expect(screen.getByRole("contentinfo")).toBeInTheDocument();
+    expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
   });
 
   it("mantiene navegación pública completa en explorar y no duplica inicio", () => {

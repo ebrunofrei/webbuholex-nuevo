@@ -35,6 +35,37 @@
   text-transform: uppercase;
 }
 
+.directNav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+}
+
+.directNavLink {
+  font-size: 0.825rem;
+  font-weight: 700;
+  color: var(--ink-soft, #6b7280);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-decoration: none;
+  transition: color 0.2s ease;
+  padding: 0.25rem 0.5rem;
+}
+
+.directNavLink:hover {
+  color: var(--bl-red-interactive, #d9482b);
+  text-decoration: underline;
+}
+
+.directNavSeparator {
+  color: var(--bl-border, #cbd5e1);
+  font-size: 0.85rem;
+  user-select: none;
+}
+
 .heroDualContainer {
   flex: 1;
   display: grid;
@@ -212,6 +243,294 @@
   white-space: nowrap;
 }
 
+/* -------------------------------------------------------------------------
+   Sección de Servicios Comerciales Curados
+   ------------------------------------------------------------------------- */
+.commercialSection {
+  padding: 5rem 1.5rem 4rem;
+  background: #ffffff;
+  border-top: 1px solid var(--bl-border, #e8e8e8);
+}
+
+.sectionContainer {
+  max-width: 1200px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.sectionHeader {
+  text-align: center;
+  max-width: 760px;
+  margin: 0 auto 3rem;
+}
+
+.sectionEyebrow {
+  margin: 0 0 0.5rem;
+  color: var(--terracotta, #b83a24);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.sectionTitle {
+  margin: 0 0 1rem;
+  color: var(--ink, #102a2e);
+  font: 700 clamp(1.6rem, 2.8vw, 2.25rem)/1.25 Georgia, serif;
+  letter-spacing: -0.02em;
+}
+
+.sectionSubtitle {
+  margin: 0;
+  color: var(--ink-soft, #6b7280);
+  font: 400 clamp(0.95rem, 1.2vw, 1.05rem)/1.6 Georgia, serif;
+}
+
+.servicesGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1.75rem;
+  margin-bottom: 2.5rem;
+}
+
+.serviceCard {
+  display: flex;
+  flex-direction: column;
+  padding: 2.25rem 1.75rem;
+  background: var(--bl-surface-soft, #f7f4ef);
+  border: 1px solid var(--bl-border, #e8e8e8);
+  border-radius: 8px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.serviceCard:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+}
+
+.serviceCategoryBadge {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--terracotta, #b83a24);
+  margin-bottom: 0.75rem;
+}
+
+.serviceCardTitle {
+  margin: 0 0 0.75rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--ink, #102a2e);
+  line-height: 1.3;
+}
+
+.serviceCardSummary {
+  margin: 0 0 1.5rem;
+  font-size: 0.925rem;
+  color: var(--ink-soft, #6b7280);
+  line-height: 1.55;
+  flex: 1;
+}
+
+.serviceCardAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.825rem;
+  font-weight: 700;
+  color: var(--bl-red, #b83a24);
+  text-decoration: none;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  transition: gap 0.2s ease;
+  width: fit-content;
+}
+
+.serviceCardAction:hover {
+  gap: 0.75rem;
+  color: var(--bl-red-interactive, #d9482b);
+}
+
+.catalogLinkRow {
+  text-align: center;
+  margin-top: 1rem;
+}
+
+.allServicesLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 32px;
+  border: 1px solid var(--ink, #102a2e);
+  border-radius: 6px;
+  font-size: 0.825rem;
+  font-weight: 700;
+  color: var(--ink, #102a2e);
+  text-decoration: none;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: #ffffff;
+  transition: all 0.2s ease;
+}
+
+.allServicesLink:hover {
+  background: var(--ink, #102a2e);
+  color: #ffffff;
+}
+
+/* -------------------------------------------------------------------------
+   Sección de Descubrimiento de Jurisprudencia
+   ------------------------------------------------------------------------- */
+.jurisprudenceSection {
+  padding: 0 1.5rem 4rem;
+  background: #ffffff;
+}
+
+.jurisprudenceCard {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2rem;
+  padding: 2.5rem;
+  background: #fdfbf7;
+  border: 1px solid var(--bl-border, #e8e8e8);
+  border-left: 5px solid var(--bl-blue, #0757c8);
+  border-radius: 8px;
+}
+
+.jurisprudenceContent {
+  max-width: 740px;
+}
+
+.jurisprudenceTitle {
+  margin: 0 0 0.5rem;
+  font: 700 clamp(1.25rem, 2vw, 1.5rem)/1.3 Georgia, serif;
+  color: var(--ink, #102a2e);
+}
+
+.jurisprudenceText {
+  margin: 0;
+  font-size: 0.925rem;
+  color: var(--ink-soft, #6b7280);
+  line-height: 1.6;
+}
+
+.jurisprudenceActionWrap {
+  flex-shrink: 0;
+}
+
+.jurisprudenceAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0 24px;
+  background: var(--bl-blue, #0757c8);
+  color: #ffffff;
+  font-size: 0.825rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 6px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background 0.2s ease;
+}
+
+.jurisprudenceAction:hover {
+  background: var(--bl-blue-deep, #063b83);
+}
+
+/* -------------------------------------------------------------------------
+   Sección de Conversión y Contacto Directo
+   ------------------------------------------------------------------------- */
+.conversionSection {
+  padding: 0 1.5rem 5rem;
+  background: #ffffff;
+}
+
+.conversionBox {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2rem;
+  padding: 2.75rem;
+  background: var(--color-primary-dark, #0f172a);
+  color: #ffffff;
+  border-radius: 8px;
+}
+
+.conversionContent {
+  max-width: 620px;
+}
+
+.conversionTitle {
+  margin: 0 0 0.5rem;
+  font: 700 clamp(1.3rem, 2.2vw, 1.65rem)/1.3 Georgia, serif;
+  color: #ffffff;
+}
+
+.conversionText {
+  margin: 0;
+  font-size: 0.95rem;
+  color: #cbd5e1;
+  line-height: 1.6;
+}
+
+.conversionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+.whatsappButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 24px;
+  background: #16835f;
+  color: #ffffff;
+  font-size: 0.825rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 6px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background 0.2s ease;
+}
+
+.whatsappButton:hover {
+  background: #12694d;
+}
+
+.evaluationButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 24px;
+  background: transparent;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  font-size: 0.825rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 6px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: all 0.2s ease;
+}
+
+.evaluationButton:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: #ffffff;
+}
+
 @media (max-width: 1199px), (max-height: 650px) {
   .home {
     min-height: auto;
@@ -278,6 +597,62 @@
     width: 140px;
   }
   .choiceAction {
+    width: 100%;
+  }
+  .directNav {
+    gap: 0.4rem;
+  }
+  .directNavLink {
+    font-size: 0.775rem;
+    padding: 0.2rem 0.35rem;
+  }
+  .commercialSection {
+    padding: 3.5rem 1rem 2.5rem;
+  }
+  .sectionHeader {
+    margin-bottom: 2rem;
+  }
+  .servicesGrid {
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+  }
+  .serviceCard {
+    padding: 1.75rem 1.25rem;
+  }
+  .allServicesLink {
+    width: 100%;
+  }
+  .jurisprudenceSection {
+    padding: 0 1rem 3rem;
+  }
+  .jurisprudenceCard {
+    padding: 1.75rem 1.25rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.5rem;
+  }
+  .jurisprudenceActionWrap {
+    width: 100%;
+  }
+  .jurisprudenceAction {
+    width: 100%;
+  }
+  .conversionSection {
+    padding: 0 1rem 3.5rem;
+  }
+  .conversionBox {
+    padding: 1.75rem 1.25rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.5rem;
+  }
+  .conversionActions {
+    width: 100%;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .whatsappButton,
+  .evaluationButton {
     width: 100%;
   }
 }
