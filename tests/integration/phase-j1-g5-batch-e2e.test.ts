@@ -18,24 +18,23 @@ import { inArray, lt, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
-loadEnvFile(".env.local");
+import {
+  validateTestDatabaseTarget,
+  assertIsolatedTestDatabaseTarget,
+} from "../helpers/test-database-isolation";
 
-function requireEnvironmentVariable(name: string): string {
-  const value = process.env[name]?.trim();
-
-  if (!value) {
-    throw new Error(
-      `${name} is required for J1-G.5 integration`,
-    );
-  }
-
-  return value;
+// Optional local env file loading - fail closed if target cannot be verified safely
+try {
+  loadEnvFile(".env.local");
+} catch {
+  // Ignore missing .env.local in isolated test environments
 }
 
-const migrationUrl =
-  requireEnvironmentVariable("DATABASE_MIGRATION_URL");
+export { validateTestDatabaseTarget, assertIsolatedTestDatabaseTarget };
 
-describe("J1-G.5 Batch Processor E2E and Concurrency", () => {
+const targetValidation = validateTestDatabaseTarget(process.env.DATABASE_MIGRATION_URL);
+
+describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concurrency", () => {
   let adminDb: ReturnType<typeof drizzle>;
   let processor1: JurisprudencePublicationOutboxProcessor;
   let processor2: JurisprudencePublicationOutboxProcessor;
@@ -43,9 +42,12 @@ describe("J1-G.5 Batch Processor E2E and Concurrency", () => {
   let queryClient: ReturnType<typeof postgres>;
 
   beforeAll(async () => {
+    // FAIL CLOSED: Assert target safety BEFORE any connection establishment
+    const safeUrl = assertIsolatedTestDatabaseTarget(process.env.DATABASE_MIGRATION_URL);
+
     // Admin DB for fixture setup (has permission to insert directly)
-    queryClient = postgres(migrationUrl, {
-      ssl: "require",
+    queryClient = postgres(safeUrl, {
+      ssl: safeUrl.includes("localhost") || safeUrl.includes("127.0.0.1") ? false : "require",
       prepare: false,
       max: 1,
     });
@@ -383,8 +385,8 @@ describe("J1-G.5 Batch Processor E2E and Concurrency", () => {
     expect(beforeSync.publicationStatus).toBe("private");
     const beforePayload = beforeSync.payloadJson;
     if (typeof beforePayload !== "object" || beforePayload === null ||
-        !("publicationStatus" in beforePayload) || !("editorialStatus" in beforePayload) ||
-        !("source" in beforePayload) || typeof beforePayload.source !== "object" || beforePayload.source === null ||
+      !("publicationStatus" in beforePayload) || !("editorialStatus" in beforePayload) ||
+      !("source" in beforePayload) || typeof beforePayload.source !== "object" || beforePayload.source === null ||
       !("verificationStatus" in beforePayload.source) || !("verifiedAt" in beforePayload.source)) {
       throw new Error("Invalid payload shape");
     }
@@ -473,4 +475,10 @@ describe("J1-G.5 Batch Processor E2E and Concurrency", () => {
     expect(afterRepeatWithdrawnPayload.publicationStatus).toBe("withdrawn");
     expect(afterRepeatWithdrawn.issuedAt).toBe(beforeIssuedAt);
   }, 30000);
+
+  afterAll(async () => {
+    if (queryClient && typeof queryClient.end === "function") {
+      await queryClient.end({ timeout: 5 }).catch(() => { });
+    }
+  });
 });

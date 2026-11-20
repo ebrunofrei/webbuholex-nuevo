@@ -1,5 +1,5 @@
 import "server-only";
-import { sql, and, desc, asc, eq, gte, lte, count } from "drizzle-orm";
+import { sql, and, desc, asc, eq, gte, lte, count, isNotNull, type SQL } from "drizzle-orm";
 import { getJurisprudencePublicReadDatabase } from "@/database/client";
 import { withJurisprudencePublicReadRole } from "@/database/roles";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -11,6 +11,8 @@ import type {
   JurisprudencePublicSearchItem,
 } from "@/types/jurisprudence-public-search-gateway";
 import type { JurisprudencePublicProjectionDetail } from "@/types/jurisprudence";
+
+export const CANONICAL_PUBLIC_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export interface JurisprudenceCanonicalRecordReference {
   readonly recordId: string;
@@ -39,7 +41,10 @@ export class PostgresJurisprudencePublicReadRepository {
       : undefined;
 
     return await withJurisprudencePublicReadRole(db, async (tx) => {
-      const conditions = [];
+      const conditions = [
+        isNotNull(jurisprudencePublishedRecords.slug),
+        sql`${jurisprudencePublishedRecords.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`,
+      ];
 
       if (query.text) {
         conditions.push(sql`${jurisprudencePublishedRecords.searchVector} @@ websearch_to_tsquery('spanish', ${query.text})`);
@@ -77,9 +82,9 @@ export class PostgresJurisprudencePublicReadRepository {
         conditions.push(lte(jurisprudencePublishedRecords.issuedAt, query.filters.issuedTo));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause = and(...conditions);
 
-      const orderClauses = [];
+      const orderClauses: SQL[] = [];
       if (query.sort === "issued_desc") {
         orderClauses.push(desc(jurisprudencePublishedRecords.issuedAt), desc(jurisprudencePublishedRecords.id));
       } else if (query.sort === "issued_asc") {
@@ -87,7 +92,6 @@ export class PostgresJurisprudencePublicReadRepository {
       } else if (query.sort === "title_asc") {
         orderClauses.push(asc(jurisprudencePublishedRecords.title), asc(jurisprudencePublishedRecords.id));
       } else {
-        // relevance or default
         if (query.text) {
           orderClauses.push(
             desc(sql`ts_rank_cd(${jurisprudencePublishedRecords.searchVector}, websearch_to_tsquery('spanish', ${query.text}))`),
@@ -101,7 +105,6 @@ export class PostgresJurisprudencePublicReadRepository {
 
       const offset = (query.page - 1) * query.pageSize;
 
-      // Executing count and select in the same transaction snapshot (repeatable read).
       const [totalResult, rows] = await Promise.all([
         tx
           .select({ value: count() })
@@ -132,20 +135,25 @@ export class PostgresJurisprudencePublicReadRepository {
       const total = totalResult[0]?.value ?? 0;
       const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
 
-      const items: JurisprudencePublicSearchItem[] = rows.map((row) => ({
-        slug: row.slug ?? "",
-        title: row.title,
-        caseTitle: row.caseTitle,
-        caseNumber: row.caseNumber,
-        resolutionNumber: row.resolutionNumber,
-        resolutionType: row.resolutionType,
-        institutionName: row.institutionName,
-        issuingBody: row.issuingBody,
-        matter: row.matter,
-        issuedAt: row.issuedAt,
-        summary: row.summary ?? "",
-        sourceName: row.sourceName,
-      }));
+      const items: JurisprudencePublicSearchItem[] = rows.map((row) => {
+        if (!row.slug || !CANONICAL_PUBLIC_SLUG_PATTERN.test(row.slug)) {
+          throw new Error("Invalid public record: slug is null or empty");
+        }
+        return {
+          slug: row.slug,
+          title: row.title,
+          caseTitle: row.caseTitle,
+          caseNumber: row.caseNumber,
+          resolutionNumber: row.resolutionNumber,
+          resolutionType: row.resolutionType,
+          institutionName: row.institutionName,
+          issuingBody: row.issuingBody,
+          matter: row.matter,
+          issuedAt: row.issuedAt,
+          summary: row.summary ?? "",
+          sourceName: row.sourceName,
+        };
+      });
 
       return {
         items,
