@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, MockInstance } from "vitest";
 import { processBatch } from "../lib/jurisprudence/jurisprudence-publication-outbox-batch";
 import { JurisprudencePublicationOutboxProcessor } from "../lib/jurisprudence/jurisprudence-publication-outbox-processor";
-import { JurisprudencePublicationOutboxProcessorRepository, JurisprudencePublicationStatusSynchronizer } from "../types/jurisprudence-publication-outbox-processor";
+import {
+  JurisprudencePublicationExecutionReader,
+  JurisprudencePublicationOutboxProcessorRepository,
+  JurisprudencePublicationStatusSynchronizer,
+} from "../types/jurisprudence-publication-outbox-processor";
 import { JurisprudencePublicProjectionWriter } from "../types/jurisprudence-public-projection-writer";
 
 describe("JurisprudencePublicationOutboxBatch", () => {
@@ -23,7 +27,10 @@ describe("JurisprudencePublicationOutboxBatch", () => {
     const recordRepo: JurisprudencePublicationStatusSynchronizer = {
       synchronizePublicationStatus: vi.fn(),
     };
-    processor = new JurisprudencePublicationOutboxProcessor(repo, writer, recordRepo);
+    const executionReader: JurisprudencePublicationExecutionReader = {
+      findById: vi.fn(),
+    };
+    processor = new JurisprudencePublicationOutboxProcessor(repo, writer, recordRepo, executionReader);
     mockProcessNext = vi.spyOn(processor, "processNext");
   });
 

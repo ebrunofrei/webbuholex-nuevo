@@ -7,10 +7,15 @@ import {
   expect,
   it,
 } from "vitest";
-import { jurisprudencePublicationOutbox, jurisprudenceRecords } from "@/database/schema/jurisprudence";
+import {
+  jurisprudencePublicationExecutions,
+  jurisprudencePublicationOutbox,
+  jurisprudenceRecords,
+} from "@/database/schema/jurisprudence";
 import { PostgresJurisprudencePublicationOutboxProcessorRepository } from "@/lib/jurisprudence/postgres-jurisprudence-publication-outbox-processor-repository";
 import { PostgresJurisprudencePublicProjectionWriter } from "@/lib/jurisprudence/postgres-jurisprudence-public-projection-writer";
 import { PostgresJurisprudenceRepository } from "@/lib/jurisprudence/postgres-jurisprudence-repository";
+import { PostgresJurisprudencePublicationExecutionReader } from "@/lib/jurisprudence/postgres-jurisprudence-publication-execution-reader";
 import { JurisprudencePublicationOutboxProcessor } from "@/lib/jurisprudence/jurisprudence-publication-outbox-processor";
 import { processBatch } from "@/lib/jurisprudence/jurisprudence-publication-outbox-batch";
 import { v4 as uuid } from "uuid";
@@ -69,12 +74,15 @@ describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concur
     const writer1 =
       new PostgresJurisprudencePublicProjectionWriter();
     recordRepo1 = new PostgresJurisprudenceRepository();
+    const reader1 =
+      new PostgresJurisprudencePublicationExecutionReader();
 
     processor1 =
       new JurisprudencePublicationOutboxProcessor(
         repo1,
         writer1,
         recordRepo1,
+        reader1,
       );
 
     const repo2 =
@@ -82,12 +90,15 @@ describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concur
     const writer2 =
       new PostgresJurisprudencePublicProjectionWriter();
     const recordRepo2 = new PostgresJurisprudenceRepository();
+    const reader2 =
+      new PostgresJurisprudencePublicationExecutionReader();
 
     processor2 =
       new JurisprudencePublicationOutboxProcessor(
         repo2,
         writer2,
         recordRepo2,
+        reader2,
       );
   });
 
@@ -184,7 +195,8 @@ describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concur
     const outboxIds: string[] = [];
     const fixtureRecordId1 = "canonical-test-record-1-" + uuid();
     const fixtureRecordId2 = "canonical-test-record-2-" + uuid();
-    const fixtureExecutionId = "c094b196-0f94-4339-99c3-31e1cd91f043";
+    const fixtureExecutionId1 = "canonical-test-exec-1-" + uuid();
+    const fixtureExecutionId2 = "canonical-test-exec-2-" + uuid();
     const createOutboxPayload = (recId: string, slug: string) => ({
       id: recId,
       recordVersion: 1,
@@ -340,12 +352,45 @@ describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concur
       }
     ]);
 
+    await adminDb.insert(jurisprudencePublicationExecutions).values([
+      {
+        executionId: fixtureExecutionId1,
+        recordId: fixtureRecordId1,
+        recordVersion: 1,
+        editorialCaseId: "canonical-ed-case-1",
+        publicationDossierId: "canonical-pub-dos-1",
+        authorizationCaseId: "canonical-auth-case-1",
+        projectionId: "canonical-proj-1",
+        status: "executed",
+        version: 1,
+        executedAt: new Date("2026-07-29T10:00:00.000Z"),
+        executedByReference: "editorial-test-suite",
+        publicationExecuted: true,
+        deployed: false,
+      },
+      {
+        executionId: fixtureExecutionId2,
+        recordId: fixtureRecordId2,
+        recordVersion: 1,
+        editorialCaseId: "canonical-ed-case-2",
+        publicationDossierId: "canonical-pub-dos-2",
+        authorizationCaseId: "canonical-auth-case-2",
+        projectionId: "canonical-proj-2",
+        status: "executed",
+        version: 1,
+        executedAt: new Date("2026-07-29T10:00:00.000Z"),
+        executedByReference: "editorial-test-suite",
+        publicationExecuted: true,
+        deployed: false,
+      },
+    ]);
+
     await adminDb.insert(jurisprudencePublicationOutbox).values([
       {
         id: outboxId1,
         recordId: fixtureRecordId1,
         recordVersion: 1,
-        executionId: fixtureExecutionId,
+        executionId: fixtureExecutionId1,
         executionVersion: 1,
         eventType: "publish_projection",
         payload: createOutboxPayload(fixtureRecordId1, slug1),
@@ -357,7 +402,7 @@ describe.skipIf(!targetValidation.isSafe)("J1-G.5 Batch Processor E2E and Concur
         id: outboxId2,
         recordId: fixtureRecordId2,
         recordVersion: 1,
-        executionId: fixtureExecutionId,
+        executionId: fixtureExecutionId2,
         executionVersion: 1,
         eventType: "publish_projection",
         payload: createOutboxPayload(fixtureRecordId2, slug2),

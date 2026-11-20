@@ -1,3 +1,4 @@
+import type { JurisprudencePublicationExecutionStatus } from "./jurisprudence-publication-execution";
 import type { JurisprudenceRepository } from "./jurisprudence-repository";
 
 export interface JurisprudencePublicationOutboxClaim {
@@ -34,3 +35,17 @@ export interface JurisprudencePublicationOutboxProcessorRepository {
 }
 
 export type JurisprudencePublicationStatusSynchronizer = Pick<JurisprudenceRepository, "synchronizePublicationStatus">;
+
+export interface JurisprudencePublicationExecutionMetadata {
+  readonly executionId: string;
+  readonly recordId: string;
+  readonly recordVersion: number;
+  readonly version: number;
+  readonly status: JurisprudencePublicationExecutionStatus;
+}
+
+export interface JurisprudencePublicationExecutionReader {
+  findById(
+    executionId: string,
+  ): Promise<JurisprudencePublicationExecutionMetadata | null>;
+}

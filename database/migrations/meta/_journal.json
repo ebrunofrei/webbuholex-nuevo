@@ -414,6 +414,13 @@
       "when": 1791050000000,
       "tag": "0058_hermes_commercial_waiver_role_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1791100000000,
+      "tag": "0059_jurisprudence_publication_outbox_execution_reader",
+      "breakpoints": true
     }
   ]
 }

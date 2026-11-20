@@ -1,4 +1,6 @@
 import type {
+  JurisprudencePublicationExecutionMetadata,
+  JurisprudencePublicationExecutionReader,
   JurisprudencePublicationOutboxProcessorRepository,
   JurisprudencePublicationStatusSynchronizer,
   ProcessNextResult,
@@ -11,12 +13,25 @@ import {
 } from "./jurisprudence-publication-outbox-schemas";
 
 export class JurisprudencePublicationOutboxProcessor {
+  private readonly repository: JurisprudencePublicationOutboxProcessorRepository;
+  private readonly writer: JurisprudencePublicProjectionWriter;
+  private readonly recordRepository: JurisprudencePublicationStatusSynchronizer;
+  private readonly executionReader: JurisprudencePublicationExecutionReader;
+  private readonly clock: () => Date;
+
   constructor(
-    private readonly repository: JurisprudencePublicationOutboxProcessorRepository,
-    private readonly writer: JurisprudencePublicProjectionWriter,
-    private readonly recordRepository: JurisprudencePublicationStatusSynchronizer,
-    private readonly clock: () => Date = () => new Date()
-  ) {}
+    repository: JurisprudencePublicationOutboxProcessorRepository,
+    writer: JurisprudencePublicProjectionWriter,
+    recordRepository: JurisprudencePublicationStatusSynchronizer,
+    executionReader: JurisprudencePublicationExecutionReader,
+    clock: () => Date = () => new Date(),
+  ) {
+    this.repository = repository;
+    this.writer = writer;
+    this.recordRepository = recordRepository;
+    this.executionReader = executionReader;
+    this.clock = clock;
+  }
 
   async processNext(): Promise<ProcessNextResult> {
     const now = this.clock();
@@ -106,6 +121,136 @@ export class JurisprudencePublicationOutboxProcessor {
       );
 
       return "DEAD_LETTER";
+    }
+
+    // Security Gate: Fail-closed validation of execution identity and lifecycle
+    let execution: JurisprudencePublicationExecutionMetadata | null;
+    try {
+      execution = await this.executionReader.findById(claim.executionId);
+    } catch {
+      const retryDelay =
+        getJurisprudenceOutboxRetryDelayMs(
+          claim.attempts,
+        );
+
+      if (retryDelay === null) {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_METADATA_READ_FAILED",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+
+      const availableAt = new Date(
+        now.getTime() + retryDelay,
+      );
+
+      await this.repository.markFailed(
+        claim.id,
+        availableAt,
+        "EXECUTION_METADATA_READ_FAILED",
+        now,
+      );
+
+      return "FAILED";
+    }
+
+    // A. Execution exists
+    if (!execution) {
+      await this.repository.markDeadLetter(
+        claim.id,
+        "EXECUTION_NOT_FOUND",
+        now,
+      );
+
+      return "DEAD_LETTER";
+    }
+
+    // B. execution.recordId equals claim.recordId
+    if (execution.recordId !== claim.recordId) {
+      await this.repository.markDeadLetter(
+        claim.id,
+        "EXECUTION_RECORD_MISMATCH",
+        now,
+      );
+
+      return "DEAD_LETTER";
+    }
+
+    // C. execution.recordVersion equals claim.recordVersion
+    if (execution.recordVersion !== claim.recordVersion) {
+      await this.repository.markDeadLetter(
+        claim.id,
+        "EXECUTION_RECORD_VERSION_MISMATCH",
+        now,
+      );
+
+      return "DEAD_LETTER";
+    }
+
+    // D & E. Event type and execution lifecycle compatibility
+    if (claim.eventType === "publish_projection") {
+      if (execution.status === "superseded") {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_SUPERSEDED",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+
+      if (execution.status === "withdrawn") {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_WITHDRAWN",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+
+      if (execution.status !== "executed") {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_LIFECYCLE_MISMATCH",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+
+      if (execution.version !== claim.executionVersion) {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_VERSION_MISMATCH",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+    } else if (claim.eventType === "withdraw_projection") {
+      if (execution.status !== "withdrawn") {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_LIFECYCLE_MISMATCH",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
+
+      if (execution.version !== claim.executionVersion) {
+        await this.repository.markDeadLetter(
+          claim.id,
+          "EXECUTION_VERSION_MISMATCH",
+          now,
+        );
+
+        return "DEAD_LETTER";
+      }
     }
 
     try {

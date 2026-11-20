@@ -7,9 +7,13 @@ import {
   type Mocked,
 } from "vitest";
 
+vi.mock("server-only", () => ({}));
+
 import { JurisprudencePublicationOutboxProcessor } from "../lib/jurisprudence/jurisprudence-publication-outbox-processor";
+import { createJurisprudencePublicationOutboxProcessor } from "../lib/jurisprudence/jurisprudence-publication-outbox-composition";
 
 import type {
+  JurisprudencePublicationExecutionReader,
   JurisprudencePublicationOutboxClaim,
   JurisprudencePublicationOutboxProcessorRepository,
   JurisprudencePublicationStatusSynchronizer,
@@ -25,6 +29,7 @@ describe("JurisprudencePublicationOutboxProcessor", () => {
   let repository: Mocked<JurisprudencePublicationOutboxProcessorRepository>;
   let writer: Mocked<JurisprudencePublicProjectionWriter>;
   let recordRepository: Mocked<JurisprudencePublicationStatusSynchronizer>;
+  let executionReader: Mocked<JurisprudencePublicationExecutionReader>;
   let processor: JurisprudencePublicationOutboxProcessor;
   let fixedDate: Date;
 
@@ -85,12 +90,25 @@ describe("JurisprudencePublicationOutboxProcessor", () => {
       synchronizePublicationStatus: vi.fn(),
     };
 
+    executionReader = {
+      findById: vi.fn(),
+    };
+
+    executionReader.findById.mockResolvedValue({
+      executionId: "exec-1",
+      recordId: "rec-1",
+      recordVersion: 1,
+      version: 1,
+      status: "executed",
+    });
+
     fixedDate = new Date("2026-01-01T00:00:00.000Z");
 
     processor = new JurisprudencePublicationOutboxProcessor(
       repository,
       writer,
       recordRepository,
+      executionReader,
       () => fixedDate,
     );
   });
@@ -262,6 +280,14 @@ describe("JurisprudencePublicationOutboxProcessor", () => {
         const claim = createClaim({
           eventType: "withdraw_projection",
           payload: {},
+        });
+
+        executionReader.findById.mockResolvedValueOnce({
+          executionId: "exec-1",
+          recordId: "rec-1",
+          recordVersion: 1,
+          version: claim.executionVersion,
+          status: "withdrawn",
         });
 
         repository.claimNext.mockResolvedValueOnce(claim);
@@ -448,6 +474,14 @@ describe("JurisprudencePublicationOutboxProcessor", () => {
     });
 
     it("replays withdraw safely after writer success followed by markSent failure", async () => {
+      executionReader.findById.mockResolvedValue({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 1,
+        status: "withdrawn",
+      });
+
       const claimRun1 = createClaim({
         eventType: "withdraw_projection",
         payload: {},
@@ -617,6 +651,407 @@ describe("JurisprudencePublicationOutboxProcessor", () => {
           officialPdfUrl: null,
         }),
         1
+      );
+    });
+  });
+
+  describe("Execution ownership security gate (J-STG-01D-B4-A)", () => {
+    it("1. Valid publish accepted: accepts valid publish when execution matches and status is executed", async () => {
+      const claim = createClaim();
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 1,
+        status: "executed",
+      });
+      writer.upsert.mockResolvedValueOnce("APPLIED");
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("SENT");
+      expect(writer.upsert).toHaveBeenCalledWith(
+        claim.payload,
+        claim.executionVersion,
+      );
+      expect(recordRepository.synchronizePublicationStatus).toHaveBeenCalledWith(
+        "rec-1",
+        "published",
+      );
+      expect(repository.markSent).toHaveBeenCalledWith(claim.id, fixedDate);
+      expect(repository.markDeadLetter).not.toHaveBeenCalled();
+      expect(repository.markFailed).not.toHaveBeenCalled();
+    });
+
+    it("2. Valid withdrawal accepted: accepts withdrawal when execution status is withdrawn and versions match", async () => {
+      const claim = createClaim({
+        eventType: "withdraw_projection",
+        payload: {},
+        executionVersion: 2,
+      });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "withdrawn",
+      });
+      writer.removeById.mockResolvedValueOnce("APPLIED");
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("SENT");
+      expect(writer.removeById).toHaveBeenCalledWith("rec-1", 1, 2);
+      expect(recordRepository.synchronizePublicationStatus).toHaveBeenCalledWith(
+        "rec-1",
+        "withdrawn",
+      );
+      expect(repository.markSent).toHaveBeenCalledWith(claim.id, fixedDate);
+      expect(repository.markDeadLetter).not.toHaveBeenCalled();
+      expect(repository.markFailed).not.toHaveBeenCalled();
+    });
+
+    it("3. Cross-record execution rejected: fails closed when execution.recordId does not match claim.recordId", async () => {
+      const claim = createClaim({ recordId: "rec-1" });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-OTHER",
+        recordVersion: 1,
+        version: 1,
+        status: "executed",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_RECORD_MISMATCH",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("4. Record version mismatch rejected: fails closed when execution.recordVersion does not match claim.recordVersion", async () => {
+      const claim = createClaim({ recordVersion: 1 });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 2,
+        version: 1,
+        status: "executed",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_RECORD_VERSION_MISMATCH",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("5. Execution version mismatch rejected: fails closed when execution.version does not match claim.executionVersion", async () => {
+      const claim = createClaim({ executionVersion: 1 });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "executed",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_VERSION_MISMATCH",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("6. Superseded execution publish rejected: rejects publish when execution is superseded", async () => {
+      const claim = createClaim({
+        eventType: "publish_projection",
+        executionVersion: 1,
+      });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "superseded",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_SUPERSEDED",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("7. Withdrawn execution publish rejected: rejects publish when execution was already withdrawn", async () => {
+      const claim = createClaim({
+        eventType: "publish_projection",
+        executionVersion: 1,
+      });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "withdrawn",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_WITHDRAWN",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("8. Missing execution rejected: fails closed when execution does not exist in repository", async () => {
+      const claim = createClaim();
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce(null);
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_NOT_FOUND",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+      expect(repository.markSent).not.toHaveBeenCalled();
+    });
+
+    it("9. Transient metadata read failure remains retryable: marks as FAILED with retry delay when reader throws", async () => {
+      const claim = createClaim({ attempts: 1 });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockRejectedValueOnce(
+        new Error("Database connection timeout"),
+      );
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("FAILED");
+      expect(repository.markFailed).toHaveBeenCalledWith(
+        claim.id,
+        new Date(fixedDate.getTime() + 30_000),
+        "EXECUTION_METADATA_READ_FAILED",
+        fixedDate,
+      );
+      expect(repository.markDeadLetter).not.toHaveBeenCalled();
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+    });
+
+    it("9b. Transient metadata read failure marks DEAD_LETTER on attempt exhaustion", async () => {
+      const claim = createClaim({ attempts: 5 });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockRejectedValueOnce(
+        new Error("Database connection timeout"),
+      );
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_METADATA_READ_FAILED",
+        fixedDate,
+      );
+      expect(repository.markFailed).not.toHaveBeenCalled();
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(writer.removeById).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+    });
+
+    it("10. Rejected message never calls writer.upsert", async () => {
+      const claim = createClaim();
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce(null);
+
+      await processor.processNext();
+
+      expect(writer.upsert).not.toHaveBeenCalled();
+    });
+
+    it("11. Rejected message never calls writer.removeById", async () => {
+      const claim = createClaim({
+        eventType: "withdraw_projection",
+        payload: {},
+      });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 1,
+        status: "executed",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        claim.id,
+        "EXECUTION_LIFECYCLE_MISMATCH",
+        fixedDate,
+      );
+      expect(writer.removeById).not.toHaveBeenCalled();
+    });
+
+    it("12. Rejected message never calls synchronizePublicationStatus", async () => {
+      const claim = createClaim({
+        eventType: "publish_projection",
+      });
+      repository.claimNext.mockResolvedValueOnce(claim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 1,
+        status: "superseded",
+      });
+
+      await processor.processNext();
+
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+    });
+
+    it("13. Dead-letter recovery cannot bypass execution validation: recovered message is rejected if execution became superseded", async () => {
+      const recoveredClaim = createClaim({
+        id: "recovered-outbox-id-123",
+        eventType: "publish_projection",
+        executionId: "exec-1",
+        executionVersion: 1,
+      });
+      repository.claimNext.mockResolvedValueOnce(recoveredClaim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "superseded",
+      });
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("DEAD_LETTER");
+      expect(repository.markDeadLetter).toHaveBeenCalledWith(
+        "recovered-outbox-id-123",
+        "EXECUTION_SUPERSEDED",
+        fixedDate,
+      );
+      expect(writer.upsert).not.toHaveBeenCalled();
+      expect(recordRepository.synchronizePublicationStatus).not.toHaveBeenCalled();
+    });
+
+    it("14. Valid idempotent retry: retrying message for valid execution succeeds idempotently", async () => {
+      const retryClaim = createClaim({
+        attempts: 2,
+        executionVersion: 1,
+      });
+      repository.claimNext.mockResolvedValueOnce(retryClaim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 1,
+        status: "executed",
+      });
+      writer.upsert.mockResolvedValueOnce("IDEMPOTENT");
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("SENT");
+      expect(writer.upsert).toHaveBeenCalledWith(
+        retryClaim.payload,
+        1,
+      );
+      expect(recordRepository.synchronizePublicationStatus).toHaveBeenCalledWith(
+        "rec-1",
+        "published",
+      );
+      expect(repository.markSent).toHaveBeenCalledWith(
+        retryClaim.id,
+        fixedDate,
+      );
+    });
+
+    it("15. Delayed withdrawal compatibility: accepts withdrawal when execution is already in withdrawn status", async () => {
+      const delayedWithdrawClaim = createClaim({
+        eventType: "withdraw_projection",
+        payload: {},
+        executionVersion: 2,
+      });
+      repository.claimNext.mockResolvedValueOnce(delayedWithdrawClaim);
+      executionReader.findById.mockResolvedValueOnce({
+        executionId: "exec-1",
+        recordId: "rec-1",
+        recordVersion: 1,
+        version: 2,
+        status: "withdrawn",
+      });
+      writer.removeById.mockResolvedValueOnce("APPLIED");
+
+      const result = await processor.processNext();
+
+      expect(result).toBe("SENT");
+      expect(writer.removeById).toHaveBeenCalledWith("rec-1", 1, 2);
+      expect(recordRepository.synchronizePublicationStatus).toHaveBeenCalledWith(
+        "rec-1",
+        "withdrawn",
+      );
+      expect(repository.markSent).toHaveBeenCalledWith(
+        delayedWithdrawClaim.id,
+        fixedDate,
+      );
+    });
+
+    it("16. Runtime processor construction includes the real security reader", () => {
+      const runtimeProcessor = createJurisprudencePublicationOutboxProcessor();
+
+      expect(runtimeProcessor).toBeInstanceOf(
+        JurisprudencePublicationOutboxProcessor,
       );
     });
   });
