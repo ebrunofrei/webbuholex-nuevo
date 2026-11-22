@@ -361,9 +361,34 @@ export function acquirePhysicalAttemptReservation(
       null,
       2
     );
-    writeFn(fd, Buffer.from(markerContent, "utf8"));
+    const buffer = Buffer.from(markerContent, "utf8");
+    const expectedBytes = buffer.byteLength;
+    const bytesWritten = writeFn(fd, buffer);
+
+    // CRITICAL SAFETY REQUIREMENT (A3-LIVE-02-P1):
+    // Strict byte-length verification: partial, zero, negative, NaN or non-number writes are treated as failures.
+    if (
+      typeof bytesWritten !== "number" ||
+      Number.isNaN(bytesWritten) ||
+      bytesWritten !== expectedBytes ||
+      bytesWritten <= 0
+    ) {
+      try {
+        const closeFn = options?.ioHooks?.closeSync ?? fs.closeSync;
+        closeFn(fd);
+      } catch {
+        // Ignore secondary close error
+      }
+      return {
+        acquired: false,
+        markerPhysicallyCreated: true,
+        markerPath: resolved,
+        status: "MARKER_WRITE_FAILED",
+        technicalCode: "PHYSICAL_MARKER_WRITE_FAILED",
+      };
+    }
   } catch {
-    // CRITICAL SAFETY REQUIREMENT (R2):
+    // CRITICAL SAFETY REQUIREMENT (R2 / A3-LIVE-02-P1):
     // 1. DO NOT delete the marker file. It remains physically on disk.
     // 2. Safe cleanup of the file descriptor.
     try {

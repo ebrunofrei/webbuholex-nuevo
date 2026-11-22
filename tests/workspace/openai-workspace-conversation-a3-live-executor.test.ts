@@ -429,6 +429,147 @@ describe("OpenAI Workspace Conversation A3 Live Executor Final Remediation (EVII
     expect(fs.existsSync(testMarkerPath)).toBe(true);
   });
 
+  it("11e. zero bytes written in acquirePhysicalAttemptReservation preserves marker on disk and blocks dispatch", () => {
+    const reservation = acquirePhysicalAttemptReservation(testMarkerPath, {
+      ioHooks: {
+        writeSync: () => 0,
+      },
+    });
+
+    expect(reservation.acquired).toBe(false);
+    expect(reservation.markerPhysicallyCreated).toBe(true);
+    expect(reservation.status).toBe("MARKER_WRITE_FAILED");
+    expect(reservation.technicalCode).toBe("PHYSICAL_MARKER_WRITE_FAILED");
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+
+    const secondAttempt = acquirePhysicalAttemptReservation(testMarkerPath);
+    expect(secondAttempt.acquired).toBe(false);
+    expect(secondAttempt.status).toBe("MARKER_ALREADY_EXISTS");
+  });
+
+  it("11f. partial bytes written in acquirePhysicalAttemptReservation preserves marker on disk and blocks dispatch", () => {
+    const reservation = acquirePhysicalAttemptReservation(testMarkerPath, {
+      ioHooks: {
+        writeSync: (_fd, buffer) => Math.floor(buffer.byteLength / 2),
+      },
+    });
+
+    expect(reservation.acquired).toBe(false);
+    expect(reservation.markerPhysicallyCreated).toBe(true);
+    expect(reservation.status).toBe("MARKER_WRITE_FAILED");
+    expect(reservation.technicalCode).toBe("PHYSICAL_MARKER_WRITE_FAILED");
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+
+    const secondAttempt = acquirePhysicalAttemptReservation(testMarkerPath);
+    expect(secondAttempt.acquired).toBe(false);
+    expect(secondAttempt.status).toBe("MARKER_ALREADY_EXISTS");
+  });
+
+  it("11g. negative bytes written in acquirePhysicalAttemptReservation preserves marker on disk and blocks dispatch", () => {
+    const reservation = acquirePhysicalAttemptReservation(testMarkerPath, {
+      ioHooks: {
+        writeSync: () => -1,
+      },
+    });
+
+    expect(reservation.acquired).toBe(false);
+    expect(reservation.markerPhysicallyCreated).toBe(true);
+    expect(reservation.status).toBe("MARKER_WRITE_FAILED");
+    expect(reservation.technicalCode).toBe("PHYSICAL_MARKER_WRITE_FAILED");
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+
+    const secondAttempt = acquirePhysicalAttemptReservation(testMarkerPath);
+    expect(secondAttempt.acquired).toBe(false);
+    expect(secondAttempt.status).toBe("MARKER_ALREADY_EXISTS");
+  });
+
+  it("11h. runner dispatch is strictly blocked when zero bytes are written (zero HTTP calls)", async () => {
+    const mock = createStrictTestFetch(async () => {
+      throw new Error("HTTP_CALL_MUST_NEVER_OCCUR_WHEN_ZERO_BYTES_WRITTEN");
+    });
+
+    const runner = new OpenAIA3OfflineTestRunner(
+      {
+        liveIndicator: "ENABLED",
+        ticketAuthorization: expectedAuthToken,
+        expectedAuthorizationToken: expectedAuthToken,
+        apiKey: validSyntheticApiKey,
+      },
+      testMarkerPath,
+      mock.fetchFn,
+      {
+        ioHooks: {
+          writeSync: () => 0,
+        },
+      }
+    );
+
+    const result = await runner.execute();
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("EXECUTION_BLOCKED");
+    expect(result.reservationStatus).toBe("MARKER_WRITE_FAILED");
+    expect(mock.getCalls()).toHaveLength(0);
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+  });
+
+  it("11i. runner dispatch is strictly blocked when partial write occurs (zero HTTP calls)", async () => {
+    const mock = createStrictTestFetch(async () => {
+      throw new Error("HTTP_CALL_MUST_NEVER_OCCUR_WHEN_PARTIAL_WRITE_OCCURS");
+    });
+
+    const runner = new OpenAIA3OfflineTestRunner(
+      {
+        liveIndicator: "ENABLED",
+        ticketAuthorization: expectedAuthToken,
+        expectedAuthorizationToken: expectedAuthToken,
+        apiKey: validSyntheticApiKey,
+      },
+      testMarkerPath,
+      mock.fetchFn,
+      {
+        ioHooks: {
+          writeSync: (_fd, buffer) => Math.max(1, buffer.byteLength - 10),
+        },
+      }
+    );
+
+    const result = await runner.execute();
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("EXECUTION_BLOCKED");
+    expect(result.reservationStatus).toBe("MARKER_WRITE_FAILED");
+    expect(mock.getCalls()).toHaveLength(0);
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+  });
+
+  it("11j. runner dispatch is strictly blocked when negative return occurs in write (zero HTTP calls)", async () => {
+    const mock = createStrictTestFetch(async () => {
+      throw new Error("HTTP_CALL_MUST_NEVER_OCCUR_WHEN_NEGATIVE_RETURN");
+    });
+
+    const runner = new OpenAIA3OfflineTestRunner(
+      {
+        liveIndicator: "ENABLED",
+        ticketAuthorization: expectedAuthToken,
+        expectedAuthorizationToken: expectedAuthToken,
+        apiKey: validSyntheticApiKey,
+      },
+      testMarkerPath,
+      mock.fetchFn,
+      {
+        ioHooks: {
+          writeSync: () => -1,
+        },
+      }
+    );
+
+    const result = await runner.execute();
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("EXECUTION_BLOCKED");
+    expect(result.reservationStatus).toBe("MARKER_WRITE_FAILED");
+    expect(mock.getCalls()).toHaveLength(0);
+    expect(fs.existsSync(testMarkerPath)).toBe(true);
+  });
+
   it("12. insecure path (relative path or directory inside git repo) is strictly rejected", () => {
     const insideRepoPath = path.resolve(
       process.cwd(),
