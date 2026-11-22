@@ -1,7 +1,8 @@
 import { WORKSPACE_MESSAGE_KEY_BYTES } from "@/lib/security/workspace-message-encryption";
 import type { HermesProviderBoundaryLimits } from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
+import { readOpenAIWorkspaceConversationConfig } from "./adapters/openai-workspace-conversation-config";
 
-export type WorkspaceConversationProviderKind = "simulated";
+export type WorkspaceConversationProviderKind = "simulated" | "openai";
 
 export type WorkspaceDeploymentEnvironment =
   | "production"
@@ -26,6 +27,7 @@ export interface WorkspaceConversationConfig {
   readonly tokenSecret: string;
   readonly limits: HermesProviderBoundaryLimits;
   readonly providerKind: WorkspaceConversationProviderKind;
+  readonly killSwitch: boolean;
 }
 
 export class WorkspaceConversationConfigError extends Error {
@@ -317,6 +319,12 @@ export function resolveWorkspaceConversationProviderPolicy(
         "simulation_override_prohibited_in_production: Simulation exception flags are strictly prohibited in production environments"
       );
     }
+    if (rawProvider === "openai") {
+      return {
+        environment: "production",
+        providerKind: "openai",
+      };
+    }
     throw new WorkspaceConversationConfigError(
       "real_conversational_provider_missing: No authorized real conversational LLM provider is configured for production"
     );
@@ -337,13 +345,19 @@ export function resolveWorkspaceConversationProviderPolicy(
         "simulation_override_prohibited_in_staging: Simulation exception flags are strictly prohibited in staging environments"
       );
     }
+    if (rawProvider === "openai") {
+      return {
+        environment: "staging",
+        providerKind: "openai",
+      };
+    }
     throw new WorkspaceConversationConfigError(
       "real_conversational_provider_missing: No authorized real conversational LLM provider is configured for staging"
     );
   }
 
   // Reject unsupported / invalid provider names across non-production environments
-  if (rawProvider && rawProvider !== "simulated") {
+  if (rawProvider && rawProvider !== "simulated" && rawProvider !== "openai") {
     throw new WorkspaceConversationConfigError(
       `invalid_workspace_conversation_provider: unknown or unsupported provider '${rawProvider}'`
     );
@@ -351,6 +365,12 @@ export function resolveWorkspaceConversationProviderPolicy(
 
   // Automated test environment (Rule III.D)
   if (environment === "test") {
+    if (rawProvider === "openai") {
+      return {
+        environment: "test",
+        providerKind: "openai",
+      };
+    }
     if (rawProvider === "simulated" || options.isTestIsolatedInjection) {
       return {
         environment: "test",
@@ -358,7 +378,7 @@ export function resolveWorkspaceConversationProviderPolicy(
       };
     }
     throw new WorkspaceConversationConfigError(
-      "workspace_conversation_provider_unconfigured: in test environment, WORKSPACE_CONVERSATION_PROVIDER must be explicitly set to 'simulated' or provided via test dependencies"
+      "workspace_conversation_provider_unconfigured: in test environment, WORKSPACE_CONVERSATION_PROVIDER must be explicitly set to 'simulated' or 'openai' or provided via test dependencies"
     );
   }
 
@@ -366,8 +386,15 @@ export function resolveWorkspaceConversationProviderPolicy(
   if (environment === "development") {
     if (!rawProvider) {
       throw new WorkspaceConversationConfigError(
-        "workspace_conversation_provider_unconfigured: in local development, provider must be explicitly selected (e.g. WORKSPACE_CONVERSATION_PROVIDER=simulated). NODE_ENV=development is not sufficient alone"
+        "workspace_conversation_provider_unconfigured: in local development, provider must be explicitly selected (e.g. WORKSPACE_CONVERSATION_PROVIDER=simulated or WORKSPACE_CONVERSATION_PROVIDER=openai). NODE_ENV=development is not sufficient alone"
       );
+    }
+
+    if (rawProvider === "openai") {
+      return {
+        environment: "development",
+        providerKind: "openai",
+      };
     }
 
     // Nature of local execution: reject Vercel deployed markers or cloud execution indicators
@@ -445,6 +472,20 @@ export function readWorkspaceConversationConfig(
 
   const policy = resolveWorkspaceConversationProviderPolicy(env, options);
 
+  const rawKillSwitch = env.WORKSPACE_CONVERSATION_KILL_SWITCH?.trim().toLowerCase();
+  const killSwitch = rawKillSwitch === "true" || rawKillSwitch === "1";
+
+  if (policy.providerKind === "openai" && !options.isTestIsolatedInjection) {
+    try {
+      readOpenAIWorkspaceConversationConfig(env);
+    } catch (err: unknown) {
+      if (err instanceof Error) {
+        throw new WorkspaceConversationConfigError(err.message);
+      }
+      throw err;
+    }
+  }
+
   return {
     encryptionKey,
     encryptionKeyVersion,
@@ -456,6 +497,7 @@ export function readWorkspaceConversationConfig(
       leaseTtlSeconds,
     },
     providerKind: policy.providerKind,
+    killSwitch,
   };
 }
 

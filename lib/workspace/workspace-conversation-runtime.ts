@@ -31,6 +31,14 @@ import {
   SimulatedWorkspaceConversationProvider,
   type SimulatedWorkspaceConversationProviderOptions,
 } from "./simulated-workspace-conversation-provider";
+import type { WorkspaceConversationProviderPort } from "./workspace-tx2-types";
+import {
+  OpenAIWorkspaceConversationAdapter,
+} from "./adapters/openai-workspace-conversation-adapter";
+import {
+  readOpenAIWorkspaceConversationConfig,
+  type OpenAIWorkspaceConversationConfig,
+} from "./adapters/openai-workspace-conversation-config";
 import {
   PostgresHermesSubjectRepository,
   type HermesSubjectRepository,
@@ -70,6 +78,8 @@ export interface WorkspaceConversationRuntime {
   readonly orchestrator: WorkspaceConversationOrchestratorPort;
   readonly subjectRepository: HermesSubjectRepository;
   readonly simulatedProvider: SimulatedWorkspaceConversationProvider;
+  readonly providerPort?: WorkspaceConversationProviderPort | undefined;
+  readonly openaiAdapter?: OpenAIWorkspaceConversationAdapter | undefined;
   readonly managementService?: WorkspaceConversationManagementService | undefined;
   readonly evidencePort?: JurisprudencePublicEvidencePort | undefined;
 }
@@ -94,6 +104,9 @@ export interface WorkspaceConversationRuntimeDependencies {
   readonly orchestrator?: WorkspaceConversationOrchestratorPort | undefined;
   readonly subjectRepository?: HermesSubjectRepository | undefined;
   readonly simulatedProvider?: SimulatedWorkspaceConversationProvider | undefined;
+  readonly providerPort?: WorkspaceConversationProviderPort | undefined;
+  readonly openaiAdapter?: OpenAIWorkspaceConversationAdapter | undefined;
+  readonly openaiConfig?: OpenAIWorkspaceConversationConfig | undefined;
   readonly managementService?: WorkspaceConversationManagementService | undefined;
   readonly providerOptions?: SimulatedWorkspaceConversationProviderOptions | undefined;
   readonly config?: WorkspaceConversationConfig | undefined;
@@ -154,26 +167,31 @@ export function createWorkspaceConversationRuntime(
       dependencies.tokenSecret &&
       dependencies.limits
     ) {
+      const policy = resolveWorkspaceConversationProviderPolicy(env, { isTestIsolatedInjection });
+      const rawKillSwitch = env.WORKSPACE_CONVERSATION_KILL_SWITCH?.trim().toLowerCase();
+      const killSwitch = rawKillSwitch === "true" || rawKillSwitch === "1";
       config = {
         encryptionKey: dependencies.encryptionKey,
         encryptionKeyVersion: dependencies.encryptionKeyVersion,
         fingerprintSecret: dependencies.fingerprintSecret,
         tokenSecret: dependencies.tokenSecret,
         limits: dependencies.limits,
-        providerKind: "simulated",
+        providerKind: policy.providerKind,
+        killSwitch,
       };
     } else {
       config = readWorkspaceConversationConfig(env, { isTestIsolatedInjection });
     }
   }
 
-  const encryptionKey = dependencies.encryptionKey ?? config.encryptionKey;
+  const resolvedConfig = config;
+  const encryptionKey = dependencies.encryptionKey ?? resolvedConfig.encryptionKey;
   const encryptionKeyVersion =
-    dependencies.encryptionKeyVersion ?? config.encryptionKeyVersion;
+    dependencies.encryptionKeyVersion ?? resolvedConfig.encryptionKeyVersion;
   const fingerprintSecret =
-    dependencies.fingerprintSecret ?? config.fingerprintSecret;
-  const tokenSecret = dependencies.tokenSecret ?? config.tokenSecret;
-  const limits = dependencies.limits ?? config.limits;
+    dependencies.fingerprintSecret ?? resolvedConfig.fingerprintSecret;
+  const tokenSecret = dependencies.tokenSecret ?? resolvedConfig.tokenSecret;
+  const limits = dependencies.limits ?? resolvedConfig.limits;
   const now = dependencies.now;
 
   // 2. Resolve Coordinator DB and Coordinator
@@ -216,6 +234,8 @@ export function createWorkspaceConversationRuntime(
   // 5. Build or resolve Orchestrator
   let orchestrator = dependencies.orchestrator;
   let simulatedProvider = dependencies.simulatedProvider;
+  let openaiAdapter = dependencies.openaiAdapter;
+  let providerPort = dependencies.providerPort;
 
   // Fail-closed physical runtime activation gate
   const enableEvidenceRequested =
@@ -247,6 +267,30 @@ export function createWorkspaceConversationRuntime(
       );
     }
 
+    if (!providerPort) {
+      if (resolvedConfig.providerKind === "openai") {
+        if (!openaiAdapter) {
+          const openAiConfig =
+            dependencies.openaiConfig ??
+            readOpenAIWorkspaceConversationConfig(env);
+          openaiAdapter = new OpenAIWorkspaceConversationAdapter(openAiConfig);
+        }
+        providerPort = openaiAdapter;
+      } else {
+        providerPort = simulatedProvider;
+      }
+    } else if (
+      providerPort instanceof OpenAIWorkspaceConversationAdapter &&
+      !openaiAdapter
+    ) {
+      openaiAdapter = providerPort;
+    } else if (
+      providerPort instanceof SimulatedWorkspaceConversationProvider &&
+      !dependencies.simulatedProvider
+    ) {
+      simulatedProvider = providerPort;
+    }
+
     let tx2Service = dependencies.tx2Service;
     if (!tx2Service) {
       const roleRunner = getRoleRunner();
@@ -264,7 +308,7 @@ export function createWorkspaceConversationRuntime(
         roleRunner,
         boundaryCoordinator,
         quotaCoordinator,
-        providerPort: simulatedProvider,
+        providerPort,
         limits,
         tokenSecret,
         ...(now !== undefined ? { now } : {}),
@@ -339,6 +383,8 @@ export function createWorkspaceConversationRuntime(
     orchestrator,
     subjectRepository,
     simulatedProvider,
+    ...(providerPort !== undefined ? { providerPort } : {}),
+    ...(openaiAdapter !== undefined ? { openaiAdapter } : {}),
     ...(evidencePort !== undefined ? { evidencePort } : {}),
     get managementService(): WorkspaceConversationManagementService {
       return resolveManagementService();

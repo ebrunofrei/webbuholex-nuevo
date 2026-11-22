@@ -20,6 +20,8 @@ export interface WorkspaceConversationHandlerDependencies {
   readonly getSession?: (() => Promise<WorkspaceSession | null | undefined>) | undefined;
   readonly generateRequestId?: (() => string) | undefined;
   readonly maxBodyBytes?: number | undefined;
+  readonly isKillSwitchActive?: (() => boolean) | undefined;
+  readonly env?: Partial<NodeJS.ProcessEnv> | undefined;
 }
 
 function errorResponse(
@@ -234,6 +236,27 @@ export function createWorkspaceConversationHandler(
           "origin_not_allowed",
           "Origen de solicitud no autorizado.",
           responseHeaders
+        );
+      }
+
+      // 3.5. Kill Switch Gate: Immediate, non-mutating cut-off prior to TX1
+      const rawEnvKillSwitch =
+        (deps.env?.WORKSPACE_CONVERSATION_KILL_SWITCH ??
+          process.env.WORKSPACE_CONVERSATION_KILL_SWITCH)?.trim().toLowerCase();
+      const isKillSwitchActive =
+        deps.isKillSwitchActive !== undefined
+          ? deps.isKillSwitchActive()
+          : rawEnvKillSwitch === "true" || rawEnvKillSwitch === "1";
+
+      if (isKillSwitchActive) {
+        return errorResponse(
+          503,
+          "workspace_conversation_disabled",
+          "El servicio de asistente conversacional se encuentra temporalmente deshabilitado por contingencia técnica.",
+          {
+            ...responseHeaders,
+            "Retry-After": "300",
+          }
         );
       }
 
