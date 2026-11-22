@@ -11,6 +11,7 @@ import {
   unique,
   foreignKey,
   check,
+  text,
   boolean,
   uuid,
   primaryKey
@@ -394,4 +395,53 @@ export const jurisprudencePublicProjections = jurisprudenceInternalSchema.table(
     columns: [table.recordId, table.recordVersion],
     foreignColumns: [jurisprudenceRecordVersions.recordId, jurisprudenceRecordVersions.version],
   }).onDelete("restrict"),
+]);
+
+export const jurisprudenceReconciliationRuns = jurisprudenceInternalSchema.table("jurisprudence_reconciliation_runs", {
+  runId: varchar("run_id").primaryKey(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  status: varchar("status", { enum: ["in_progress", "resumption_required", "completed", "aborted", "failed"] }).notNull(),
+  totalTargets: integer("total_targets").notNull(),
+  processedTargets: integer("processed_targets").notNull().default(0),
+  executedByReference: varchar("executed_by_reference").notNull(),
+  ownerToken: varchar("owner_token"),
+  fencingToken: integer("fencing_token").notNull().default(1),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+}, (table) => [
+  check("reconciliation_run_status_check", sql`${table.status} IN ('in_progress', 'resumption_required', 'completed', 'aborted', 'failed')`),
+  uniqueIndex("jurisprudence_reconciliation_runs_active_unique").on(sql`(1)`).where(sql`status IN ('in_progress', 'resumption_required')`),
+]);
+
+export const jurisprudenceReconciliationItems = jurisprudenceInternalSchema.table("jurisprudence_reconciliation_items", {
+  itemId: varchar("item_id").primaryKey(),
+  runId: varchar("run_id").notNull(),
+  recordId: varchar("record_id").notNull(),
+  reconciliationGroup: varchar("reconciliation_group", { enum: ["A", "B", "C", "D1", "D2"] }).notNull(),
+  status: varchar("status", { enum: [
+    "pending",
+    "preconditions_verified",
+    "public_purged_confirmed",
+    "internal_synced_confirmed",
+    "verified_clean",
+    "aborted_precondition_failed",
+    "recoverable_error",
+    "public_commit_unknown",
+    "needs_human_intervention"
+  ] }).notNull(),
+  expectedSnapshot: jsonb("expected_snapshot"),
+  observedSnapshotBefore: jsonb("observed_snapshot_before"),
+  snapshotBefore: jsonb("snapshot_before"),
+  evidenceAfter: jsonb("evidence_after"),
+  errorMessage: text("error_message"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check("reconciliation_item_group_check", sql`${table.reconciliationGroup} IN ('A', 'B', 'C', 'D1', 'D2')`),
+  check("reconciliation_item_status_check", sql`${table.status} IN ('pending', 'preconditions_verified', 'public_purged_confirmed', 'internal_synced_confirmed', 'verified_clean', 'aborted_precondition_failed', 'recoverable_error', 'public_commit_unknown', 'needs_human_intervention')`),
+  foreignKey({
+    columns: [table.runId],
+    foreignColumns: [jurisprudenceReconciliationRuns.runId],
+  }).onDelete("restrict"),
+  unique("jurisprudence_reconciliation_items_run_record_unique").on(table.runId, table.recordId),
+  index("jurisprudence_reconciliation_items_record_idx").on(table.recordId),
 ]);

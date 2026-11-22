@@ -129,13 +129,41 @@ export async function withJurisprudencePublicReadRole<
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
+export interface JurisprudenceTransactionTimeoutOptions {
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+  idleInTxTimeoutMs?: number;
+  transactionTimeoutMs?: number;
+}
+
+async function applyTransactionTimeouts(
+  tx: JurisprudenceTransaction,
+  options?: JurisprudenceTransactionTimeoutOptions
+): Promise<void> {
+  if (!options) return;
+  if (options.lockTimeoutMs && Number.isInteger(options.lockTimeoutMs) && options.lockTimeoutMs > 0) {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${options.lockTimeoutMs}ms'`));
+  }
+  if (options.statementTimeoutMs && Number.isInteger(options.statementTimeoutMs) && options.statementTimeoutMs > 0) {
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${options.statementTimeoutMs}ms'`));
+  }
+  if (options.idleInTxTimeoutMs && Number.isInteger(options.idleInTxTimeoutMs) && options.idleInTxTimeoutMs > 0) {
+    await tx.execute(sql.raw(`SET LOCAL idle_in_transaction_session_timeout = '${options.idleInTxTimeoutMs}ms'`));
+  }
+  if (options.transactionTimeoutMs && Number.isInteger(options.transactionTimeoutMs) && options.transactionTimeoutMs > 0) {
+    await tx.execute(sql.raw(`SET LOCAL transaction_timeout = '${options.transactionTimeoutMs}ms'`));
+  }
+}
+
 export async function withJurisprudencePublicWriteRole<T>(
   db: PostgresJsDatabase<typeof schema>,
-  callback: (tx: JurisprudenceTransaction) => Promise<T>
+  callback: (tx: JurisprudenceTransaction) => Promise<T>,
+  options?: JurisprudenceTransactionTimeoutOptions
 ): Promise<T> {
   return await db.transaction(async (tx) => {
     // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
     await tx.execute(sql`SET LOCAL ROLE jurisprudence_public_write_runtime`);
+    await applyTransactionTimeouts(tx, options);
     return await callback(tx);
   });
 }
@@ -164,11 +192,13 @@ export async function withJurisprudencePublicationCommandRole<T>(
 
 export async function withJurisprudenceInternalWriteRole<T>(
   db: PostgresJsDatabase<typeof schema>,
-  callback: (tx: JurisprudenceTransaction) => Promise<T>
+  callback: (tx: JurisprudenceTransaction) => Promise<T>,
+  options?: JurisprudenceTransactionTimeoutOptions
 ): Promise<T> {
   return await db.transaction(async (tx) => {
     // FAIL CLOSED: If SET LOCAL ROLE fails, an error is thrown and callback is NEVER executed.
     await tx.execute(sql`SET LOCAL ROLE jurisprudence_internal_write_runtime`);
+    await applyTransactionTimeouts(tx, options);
     return await callback(tx);
   });
 }
