@@ -424,6 +424,24 @@ export function resolveWorkspaceConversationProviderPolicy(
   );
 }
 
+export function parseWorkspaceConversationKillSwitch(
+  raw: string | undefined
+): boolean {
+  if (raw === undefined || raw.trim().length === 0) {
+    return false;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0") {
+    return false;
+  }
+  throw new WorkspaceConversationConfigError(
+    `invalid_kill_switch_value: unrecognized WORKSPACE_CONVERSATION_KILL_SWITCH '${raw}'. Expected 'true', '1', 'false', '0', or unset`
+  );
+}
+
 export function readWorkspaceConversationConfig(
   env: Partial<NodeJS.ProcessEnv> = process.env,
   options: { readonly isTestIsolatedInjection?: boolean } = {}
@@ -472,8 +490,9 @@ export function readWorkspaceConversationConfig(
 
   const policy = resolveWorkspaceConversationProviderPolicy(env, options);
 
-  const rawKillSwitch = env.WORKSPACE_CONVERSATION_KILL_SWITCH?.trim().toLowerCase();
-  const killSwitch = rawKillSwitch === "true" || rawKillSwitch === "1";
+  const killSwitch = parseWorkspaceConversationKillSwitch(
+    env.WORKSPACE_CONVERSATION_KILL_SWITCH
+  );
 
   if (policy.providerKind === "openai" && !options.isTestIsolatedInjection) {
     try {

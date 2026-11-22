@@ -82,6 +82,8 @@ export interface WorkspaceConversationOrchestratorDependencies {
   readonly now?: (() => Date) | undefined;
   readonly onReplayLocked?: (() => Promise<void> | void) | undefined;
   readonly evidencePort?: JurisprudencePublicEvidencePort | undefined;
+  readonly isKillSwitchActive?: (() => boolean) | undefined;
+  readonly killSwitch?: boolean | (() => boolean) | undefined;
 }
 
 interface ResolvedContextLimits {
@@ -100,6 +102,7 @@ export class PostgresWorkspaceConversationOrchestrator {
   readonly #now: () => Date;
   readonly #onReplayLocked?: (() => Promise<void> | void) | undefined;
   readonly #evidencePort?: JurisprudencePublicEvidencePort | undefined;
+  readonly #isKillSwitchActive: () => boolean;
 
   constructor(deps: WorkspaceConversationOrchestratorDependencies) {
     if (!deps.tx1Service) {
@@ -152,6 +155,16 @@ export class PostgresWorkspaceConversationOrchestrator {
     this.#now = deps.now ?? (() => new Date());
     this.#onReplayLocked = deps.onReplayLocked;
     this.#evidencePort = deps.evidencePort;
+    if (typeof deps.isKillSwitchActive === "function") {
+      this.#isKillSwitchActive = deps.isKillSwitchActive;
+    } else if (typeof deps.killSwitch === "function") {
+      this.#isKillSwitchActive = deps.killSwitch;
+    } else if (typeof deps.killSwitch === "boolean") {
+      const fixed = deps.killSwitch;
+      this.#isKillSwitchActive = () => fixed;
+    } else {
+      this.#isKillSwitchActive = () => false;
+    }
   }
 
   /**
@@ -582,6 +595,25 @@ export class PostgresWorkspaceConversationOrchestrator {
       };
     }
     const input: WorkspaceConversationOrchestratorInput = parseResult.data;
+
+    // I.5. Architectural Kill Switch Gate: Immediate, non-mutating cut-off prior to TX1 (Fail-Closed)
+    let isKillSwitchActive = false;
+    try {
+      isKillSwitchActive = this.#isKillSwitchActive();
+    } catch {
+      // Fail-closed: callback error aborts execution safely before TX1
+      return {
+        kind: "control_unavailable",
+        reason: "workspace_conversation_disabled",
+      };
+    }
+
+    if (isKillSwitchActive) {
+      return {
+        kind: "control_unavailable",
+        reason: "workspace_conversation_disabled",
+      };
+    }
 
     // II. TX1: Persist User Message & Quota Reservation
     let tx1Res: WorkspaceTx1ExecutionResult;

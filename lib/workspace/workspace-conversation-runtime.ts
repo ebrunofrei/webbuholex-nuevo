@@ -34,6 +34,7 @@ import {
 import type { WorkspaceConversationProviderPort } from "./workspace-tx2-types";
 import {
   OpenAIWorkspaceConversationAdapter,
+  isOpenAIWorkspaceConversationAdapter,
 } from "./adapters/openai-workspace-conversation-adapter";
 import {
   readOpenAIWorkspaceConversationConfig,
@@ -53,6 +54,7 @@ import {
   readWorkspaceConversationConfig,
   readWorkspaceConversationManagementConfig,
   resolveWorkspaceConversationProviderPolicy,
+  parseWorkspaceConversationKillSwitch,
   WorkspaceConversationConfigError,
   type WorkspaceConversationConfig,
 } from "./workspace-conversation-config";
@@ -144,6 +146,26 @@ export function createWorkspaceConversationRuntime(
         "simulated_provider_prohibited_in_deployed_environment: Simulated provider injection is strictly forbidden in production and staging environments"
       );
     }
+    if (dependencies.providerPort) {
+      throw new WorkspaceConversationConfigError(
+        "provider_port_injection_prohibited_in_deployed_environment: External providerPort injection is strictly forbidden in deployed production and staging environments. Closed composition required."
+      );
+    }
+    if (dependencies.openaiAdapter) {
+      throw new WorkspaceConversationConfigError(
+        "openai_adapter_injection_prohibited_in_deployed_environment: External openaiAdapter injection is strictly forbidden in deployed production and staging environments. Closed composition required."
+      );
+    }
+    if (dependencies.openaiConfig) {
+      throw new WorkspaceConversationConfigError(
+        "openai_config_injection_prohibited_in_deployed_environment: External openaiConfig injection is strictly forbidden in deployed production and staging environments. Authoritative environment configuration required."
+      );
+    }
+    if (dependencies.orchestrator || dependencies.tx2Service) {
+      throw new WorkspaceConversationConfigError(
+        "internal_service_injection_prohibited_in_deployed_environment: Direct orchestrator or tx2Service injection is forbidden in production and staging environments"
+      );
+    }
     resolveWorkspaceConversationProviderPolicy(env);
   }
 
@@ -168,8 +190,9 @@ export function createWorkspaceConversationRuntime(
       dependencies.limits
     ) {
       const policy = resolveWorkspaceConversationProviderPolicy(env, { isTestIsolatedInjection });
-      const rawKillSwitch = env.WORKSPACE_CONVERSATION_KILL_SWITCH?.trim().toLowerCase();
-      const killSwitch = rawKillSwitch === "true" || rawKillSwitch === "1";
+      const killSwitch = parseWorkspaceConversationKillSwitch(
+        env.WORKSPACE_CONVERSATION_KILL_SWITCH
+      );
       config = {
         encryptionKey: dependencies.encryptionKey,
         encryptionKeyVersion: dependencies.encryptionKeyVersion,
@@ -280,15 +303,27 @@ export function createWorkspaceConversationRuntime(
         providerPort = simulatedProvider;
       }
     } else if (
-      providerPort instanceof OpenAIWorkspaceConversationAdapter &&
+      (isOpenAIWorkspaceConversationAdapter(providerPort) ||
+        providerPort instanceof OpenAIWorkspaceConversationAdapter) &&
       !openaiAdapter
     ) {
-      openaiAdapter = providerPort;
+      openaiAdapter = providerPort as OpenAIWorkspaceConversationAdapter;
     } else if (
       providerPort instanceof SimulatedWorkspaceConversationProvider &&
       !dependencies.simulatedProvider
     ) {
       simulatedProvider = providerPort;
+    }
+
+    if (isDeployedPublic) {
+      const isAuthorizedInstance =
+        isOpenAIWorkspaceConversationAdapter(providerPort) ||
+        providerPort instanceof OpenAIWorkspaceConversationAdapter;
+      if (!isAuthorizedInstance) {
+        throw new WorkspaceConversationConfigError(
+          "unauthorized_tx2_provider_instance_in_deployed_environment: TX2 must strictly use an authorized OpenAIWorkspaceConversationAdapter in deployed environments"
+        );
+      }
     }
 
     let tx2Service = dependencies.tx2Service;
@@ -332,6 +367,7 @@ export function createWorkspaceConversationRuntime(
       coordinator,
       encryptionKey,
       encryptionKeyVersion,
+      isKillSwitchActive: () => resolvedConfig.killSwitch,
       ...(evidencePort !== undefined ? { evidencePort } : {}),
       ...(dependencies.contextLimits !== undefined
         ? { contextLimits: dependencies.contextLimits }

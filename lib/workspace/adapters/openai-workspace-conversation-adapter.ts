@@ -1,3 +1,4 @@
+import "server-only";
 import type {
   WorkspaceConversationProviderPort,
   WorkspaceConversationDispatchRequest,
@@ -259,9 +260,30 @@ async function readResponseBodyWithLimit(
   }
 }
 
+export const OPENAI_WORKSPACE_ADAPTER_KIND =
+  "openai_workspace_conversation_adapter" as const;
+
+const activeAdapterInstances = new WeakSet<object>();
+
+export function isGenuineOpenAIWorkspaceConversationAdapter(
+  val: unknown
+): val is OpenAIWorkspaceConversationAdapter {
+  return (
+    typeof val === "object" && val !== null && activeAdapterInstances.has(val)
+  );
+}
+
+export function isOpenAIWorkspaceConversationAdapter(
+  val: unknown
+): val is OpenAIWorkspaceConversationAdapter {
+  return isGenuineOpenAIWorkspaceConversationAdapter(val);
+}
+
 export class OpenAIWorkspaceConversationAdapter
   implements WorkspaceConversationProviderPort
 {
+  readonly [Symbol.toStringTag] = OPENAI_WORKSPACE_ADAPTER_KIND;
+  readonly providerKind = "openai" as const;
   readonly #config: OpenAIWorkspaceConversationConfig;
   readonly #logger: WorkspaceConversationDiagnosticLogger;
   readonly #fetchFn: WorkspaceConversationFetchFn;
@@ -271,6 +293,7 @@ export class OpenAIWorkspaceConversationAdapter
       | OpenAIWorkspaceConversationConfig
       | OpenAIWorkspaceConversationAdapterOptions
   ) {
+    activeAdapterInstances.add(this);
     if ("config" in configOrOptions) {
       this.#config = configOrOptions.config;
       this.#logger =

@@ -2,14 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 import {
   OpenAIWorkspaceConversationAdapter,
   MAX_OPENAI_RESPONSE_BYTES,
+  isOpenAIWorkspaceConversationAdapter,
+  OPENAI_WORKSPACE_ADAPTER_KIND,
   type WorkspaceConversationFetchFn,
   type WorkspaceConversationDiagnosticEvent,
   type WorkspaceConversationDiagnosticLogger,
 } from "@/lib/workspace/adapters/openai-workspace-conversation-adapter";
 import type { OpenAIWorkspaceConversationConfig } from "@/lib/workspace/adapters/openai-workspace-conversation-config";
-import type { WorkspaceConversationDispatchRequest } from "@/lib/workspace/workspace-tx2-types";
+import type {
+  WorkspaceConversationDispatchRequest,
+} from "@/lib/workspace/workspace-tx2-types";
 import type { WorkspaceConversationProviderPayload } from "@/lib/workspace/workspace-conversation-orchestrator-types";
 import { createWorkspaceConversationHandler } from "@/lib/workspace/workspace-conversation-http-handler";
+import { createWorkspaceConversationRuntime } from "@/lib/workspace/workspace-conversation-runtime";
+import { PostgresWorkspaceConversationOrchestrator } from "@/lib/workspace/workspace-conversation-orchestrator";
+import { SimulatedWorkspaceConversationProvider } from "@/lib/workspace/simulated-workspace-conversation-provider";
+import { WorkspaceConversationConfigError } from "@/lib/workspace/workspace-conversation-config";
+import { PostgresWorkspaceTx1Service } from "@/lib/workspace/workspace-tx1-service";
+import { PostgresWorkspaceTx2Service } from "@/lib/workspace/workspace-tx2-service";
+import { PostgresWorkspaceTx3Service } from "@/lib/workspace/workspace-tx3-service";
+import { PostgresHermesProviderBoundaryCoordinator } from "@/lib/hermes/control/hermes-provider-boundary-coordinator";
+import { PostgresHermesQuotaCoordinator } from "@/lib/hermes/control/hermes-quota-coordinator";
+import type { WorkspaceCrossSchemaTransactionCoordinator } from "@/lib/workspace/workspace-cross-schema-coordinator";
 import type { JurisprudencePublicEvidenceItem } from "@/types/jurisprudence-evidence";
 
 const TEST_API_KEY = "sk-test-secret-key-1234567890abcdef";
@@ -233,7 +247,7 @@ describe("EVII-03-LLM-ADAPTER-02: OpenAI Workspace Conversation Adapter Suite", 
 
     const authHeader =
       isRecord(firstCall?.init.headers) &&
-      typeof firstCall?.init.headers.Authorization === "string"
+        typeof firstCall?.init.headers.Authorization === "string"
         ? firstCall.init.headers.Authorization
         : undefined;
     expect(authHeader).toBe(`Bearer ${TEST_API_KEY}`);
@@ -1021,17 +1035,17 @@ describe("EVII-03-LLM-ADAPTER-02: OpenAI Workspace Conversation Adapter Suite", 
       expectedCode: "provider_rejected" | "provider_timeout" | "provider_transport_error";
       expectedMessageSubstring: string;
     }> = [
-      { status: 400, expectedCode: "provider_rejected", expectedMessageSubstring: "400" },
-      { status: 401, expectedCode: "provider_rejected", expectedMessageSubstring: "401" },
-      { status: 403, expectedCode: "provider_rejected", expectedMessageSubstring: "403" },
-      { status: 408, expectedCode: "provider_timeout", expectedMessageSubstring: "408" },
-      { status: 409, expectedCode: "provider_transport_error", expectedMessageSubstring: "409" },
-      { status: 422, expectedCode: "provider_rejected", expectedMessageSubstring: "422" },
-      { status: 429, expectedCode: "provider_transport_error", expectedMessageSubstring: "429" },
-      { status: 500, expectedCode: "provider_transport_error", expectedMessageSubstring: "500" },
-      { status: 502, expectedCode: "provider_transport_error", expectedMessageSubstring: "502" },
-      { status: 503, expectedCode: "provider_transport_error", expectedMessageSubstring: "503" },
-    ];
+        { status: 400, expectedCode: "provider_rejected", expectedMessageSubstring: "400" },
+        { status: 401, expectedCode: "provider_rejected", expectedMessageSubstring: "401" },
+        { status: 403, expectedCode: "provider_rejected", expectedMessageSubstring: "403" },
+        { status: 408, expectedCode: "provider_timeout", expectedMessageSubstring: "408" },
+        { status: 409, expectedCode: "provider_transport_error", expectedMessageSubstring: "409" },
+        { status: 422, expectedCode: "provider_rejected", expectedMessageSubstring: "422" },
+        { status: 429, expectedCode: "provider_transport_error", expectedMessageSubstring: "429" },
+        { status: 500, expectedCode: "provider_transport_error", expectedMessageSubstring: "500" },
+        { status: 502, expectedCode: "provider_transport_error", expectedMessageSubstring: "502" },
+        { status: 503, expectedCode: "provider_transport_error", expectedMessageSubstring: "503" },
+      ];
 
     for (const testCase of statusTestCases) {
       const mock = createStrictMockFetch(async () => {
@@ -1201,6 +1215,481 @@ describe("EVII-03-LLM-ADAPTER-02: OpenAI Workspace Conversation Adapter Suite", 
       expect(body.error.code).toBe("workspace_conversation_disabled");
 
       expect(mockRuntimeFactory).not.toHaveBeenCalled();
+    });
+
+    it("15b. returns HTTP 503 fail-closed when WORKSPACE_CONVERSATION_KILL_SWITCH is unrecognized (disabled / yes / on)", async () => {
+      const mockRuntimeFactory = vi.fn();
+
+      const handler = createWorkspaceConversationHandler({
+        runtimeFactory: mockRuntimeFactory,
+        env: {
+          WORKSPACE_CONVERSATION_KILL_SWITCH: "disabled",
+        },
+      });
+
+      const request = new Request("http://localhost:3000/api/workspace/conversation", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          conversationId: TEST_CONVERSATION_ID,
+          messageText: "Consulta de prueba",
+          idempotencyKey: "test_idem_key_kill_switch_disabled",
+        }),
+      });
+
+      const response = await handler(request);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("300");
+
+      const body: unknown = await response.json();
+      expect(isRecord(body)).toBe(true);
+      if (!isRecord(body)) return;
+      expect(body.ok).toBe(false);
+      expect(isRecord(body.error)).toBe(true);
+      if (!isRecord(body.error)) return;
+      expect(body.error.code).toBe("workspace_conversation_disabled");
+
+      expect(mockRuntimeFactory).not.toHaveBeenCalled();
+    });
+
+    it("15c. returns HTTP 503 when WORKSPACE_CONVERSATION_KILL_SWITCH is set to '1'", async () => {
+      const mockRuntimeFactory = vi.fn();
+
+      const handler = createWorkspaceConversationHandler({
+        runtimeFactory: mockRuntimeFactory,
+        env: {
+          WORKSPACE_CONVERSATION_KILL_SWITCH: "1",
+        },
+      });
+
+      const request = new Request("http://localhost:3000/api/workspace/conversation", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          conversationId: TEST_CONVERSATION_ID,
+          messageText: "Consulta de prueba",
+          idempotencyKey: "test_idem_key_kill_switch_1",
+        }),
+      });
+
+      const response = await handler(request);
+      expect(response.status).toBe(503);
+      expect(mockRuntimeFactory).not.toHaveBeenCalled();
+    });
+
+    it("15d. returns HTTP 503 fail-closed when isKillSwitchActive callback throws an exception", async () => {
+      const mockRuntimeFactory = vi.fn();
+
+      const handler = createWorkspaceConversationHandler({
+        runtimeFactory: mockRuntimeFactory,
+        isKillSwitchActive: () => {
+          throw new Error("unexpected_kill_switch_service_failure");
+        },
+      });
+
+      const request = new Request("http://localhost:3000/api/workspace/conversation", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          conversationId: TEST_CONVERSATION_ID,
+          messageText: "Consulta de prueba",
+          idempotencyKey: "test_idem_key_kill_switch_throw",
+        }),
+      });
+
+      const response = await handler(request);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("300");
+
+      const body: unknown = await response.json();
+      expect(isRecord(body)).toBe(true);
+      if (!isRecord(body)) return;
+      expect(body.ok).toBe(false);
+      expect(isRecord(body.error)).toBe(true);
+      if (!isRecord(body.error)) return;
+      expect(body.error.code).toBe("workspace_conversation_disabled");
+
+      expect(mockRuntimeFactory).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Provider Port & Deployed Environment Hardening", () => {
+    class StubCoordinator implements WorkspaceCrossSchemaTransactionCoordinator {
+      async withTransaction<T>(): Promise<T> {
+        throw new Error("coordinator_unreachable");
+      }
+    }
+
+    class StubTx2Service extends PostgresWorkspaceTx2Service {
+      executeTx2Calls = 0;
+      constructor(coordinator: WorkspaceCrossSchemaTransactionCoordinator) {
+        const dummyRunner = async <T>(): Promise<T> => {
+          throw new Error("runner_unreachable");
+        };
+        super({
+          coordinator,
+          boundaryCoordinator: new PostgresHermesProviderBoundaryCoordinator({ roleRunner: dummyRunner }),
+          quotaCoordinator: new PostgresHermesQuotaCoordinator({ roleRunner: dummyRunner }),
+          providerPort: new OpenAIWorkspaceConversationAdapter(sampleConfig),
+          limits: { concurrencyLimit: 1, dailyProviderCallLimit: 1, leaseTtlSeconds: 30 },
+          tokenSecret: "secret-token-min-32-chars-length!!!!!!!!",
+        });
+      }
+      override async executeTx2(): Promise<never> {
+        this.executeTx2Calls++;
+        throw new Error("tx2_unreachable_when_kill_switch_active");
+      }
+    }
+
+    it("16. demonstrates that an adversarial mock reproducing public properties cannot forge identity", () => {
+      const genuineAdapter = new OpenAIWorkspaceConversationAdapter(sampleConfig);
+      expect(isOpenAIWorkspaceConversationAdapter(genuineAdapter)).toBe(true);
+
+      const adversarialMock = {
+        [Symbol.toStringTag]: OPENAI_WORKSPACE_ADAPTER_KIND,
+        providerKind: "openai",
+        model: "gpt-4o",
+        dispatchWorkspaceConversation: async () => ({
+          ok: false as const,
+          code: "provider_rejected" as const,
+          message: "adversarial_spoofed_response",
+        }),
+      };
+
+      // Type guard rejects adversarial mock because it is not in the private WeakSet
+      expect(isOpenAIWorkspaceConversationAdapter(adversarialMock)).toBe(false);
+
+      const simulated = new SimulatedWorkspaceConversationProvider();
+      expect(isOpenAIWorkspaceConversationAdapter(simulated)).toBe(false);
+      expect(isOpenAIWorkspaceConversationAdapter(null)).toBe(false);
+      expect(isOpenAIWorkspaceConversationAdapter(undefined)).toBe(false);
+      expect(isOpenAIWorkspaceConversationAdapter("string")).toBe(false);
+      expect(isOpenAIWorkspaceConversationAdapter({})).toBe(false);
+    });
+
+    it("17. rejects adversarial mock and arbitrary providerPort in Production and Staging", () => {
+      const adversarialMock = {
+        [Symbol.toStringTag]: OPENAI_WORKSPACE_ADAPTER_KIND,
+        providerKind: "openai",
+        model: "gpt-4o",
+        dispatchWorkspaceConversation: async () => ({
+          ok: false as const,
+          code: "provider_rejected" as const,
+          message: "adversarial",
+        }),
+      };
+
+      // Production check
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: {
+            NODE_ENV: "production" as const,
+            APP_ENV: "production" as const,
+            WORKSPACE_CONVERSATION_PROVIDER: "openai",
+            OPENAI_CONVERSATION_API_KEY: "sk-test-key",
+            OPENAI_CONVERSATION_MODEL: "gpt-4o",
+          } satisfies Partial<NodeJS.ProcessEnv>,
+          providerPort: adversarialMock,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Staging check
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: {
+            NODE_ENV: "production" as const,
+            APP_ENV: "staging" as const,
+            WORKSPACE_CONVERSATION_PROVIDER: "openai",
+            OPENAI_CONVERSATION_API_KEY: "sk-test-key",
+            OPENAI_CONVERSATION_MODEL: "gpt-4o",
+          } satisfies Partial<NodeJS.ProcessEnv>,
+          providerPort: adversarialMock,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+    });
+
+    it("18. rejects all external injection vectors in Production and Staging under closed composition", () => {
+      const prodEnv = {
+        NODE_ENV: "production" as const,
+        APP_ENV: "production" as const,
+        WORKSPACE_CONVERSATION_PROVIDER: "openai",
+        OPENAI_CONVERSATION_API_KEY: "sk-test-key",
+        OPENAI_CONVERSATION_MODEL: "gpt-4o",
+      } satisfies Partial<NodeJS.ProcessEnv>;
+
+      const coordinator = new StubCoordinator();
+
+      // Vector 1: openaiAdapter
+      const realAdapter = new OpenAIWorkspaceConversationAdapter(sampleConfig);
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          openaiAdapter: realAdapter,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Vector 2: openaiConfig
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          openaiConfig: sampleConfig,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Vector 3: simulatedProvider
+      const simulated = new SimulatedWorkspaceConversationProvider();
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          simulatedProvider: simulated,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Vector 4: providerOptions
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          providerOptions: {},
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Vector 5: orchestrator
+      const fakeOrchestrator = {
+        processConversationMessage: async () => ({ kind: "invalid_input" as const, reason: "fake" }),
+      };
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          orchestrator: fakeOrchestrator,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+
+      // Vector 6: tx2Service
+      const fakeTx2Service = new StubTx2Service(coordinator);
+      expect(() =>
+        createWorkspaceConversationRuntime({
+          env: prodEnv,
+          tx2Service: fakeTx2Service,
+        })
+      ).toThrow(WorkspaceConversationConfigError);
+    });
+
+    it("19. permits legitimate injection in isolated test environment (NODE_ENV=test)", () => {
+      const fakeOrchestrator = {
+        processConversationMessage: async () => ({ kind: "invalid_input" as const, reason: "test_isolated" }),
+      };
+
+      const testRuntime = createWorkspaceConversationRuntime({
+        env: {
+          NODE_ENV: "test" as const,
+          APP_ENV: "test" as const,
+          WORKSPACE_CONVERSATION_PROVIDER: "simulated",
+          WORKSPACE_MESSAGE_ENCRYPTION_KEY: "331d55a7c2954c05b255d871d709c7b357f09f1395aec2f085ba3f29919c8fb3",
+          WORKSPACE_FINGERPRINT_SECRET: "6909b24ba1614e3bcbac0fcb1f994e5de03b5f51bded55100f69b61f0ad28118",
+          WORKSPACE_TOKEN_SECRET: "6909b24ba1614e3bcbac0fcb1f994e5de03b5f51bded55100f69b61f0ad28118",
+          DATABASE_WORKSPACE_COORDINATOR_URL:
+            "postgresql://workspace_coordinator_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+          DATABASE_HERMES_CONTROL_URL:
+            "postgresql://hermes_control_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+          DATABASE_WORKSPACE_PRIVATE_URL:
+            "postgresql://workspace_private_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+        } satisfies Partial<NodeJS.ProcessEnv>,
+        orchestrator: fakeOrchestrator,
+      });
+
+      expect(testRuntime.orchestrator).toBe(fakeOrchestrator);
+    });
+
+    it("20. composes authentic OpenAI adapter internally in Production when valid environment is present without external injections", () => {
+      const coordinator = new StubCoordinator();
+      const genuineRuntime = createWorkspaceConversationRuntime({
+        env: {
+          NODE_ENV: "production" as const,
+          APP_ENV: "production" as const,
+          WORKSPACE_CONVERSATION_PROVIDER: "openai",
+          OPENAI_CONVERSATION_API_KEY: "sk-test-live-key",
+          OPENAI_CONVERSATION_MODEL: "gpt-4o",
+          WORKSPACE_MESSAGE_ENCRYPTION_KEY: "331d55a7c2954c05b255d871d709c7b357f09f1395aec2f085ba3f29919c8fb3",
+          WORKSPACE_FINGERPRINT_SECRET: "6909b24ba1614e3bcbac0fcb1f994e5de03b5f51bded55100f69b61f0ad28118",
+          WORKSPACE_TOKEN_SECRET: "6909b24ba1614e3bcbac0fcb1f994e5de03b5f51bded55100f69b61f0ad28118",
+          DATABASE_WORKSPACE_COORDINATOR_URL:
+            "postgresql://workspace_coordinator_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+          DATABASE_HERMES_CONTROL_URL:
+            "postgresql://hermes_control_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+          DATABASE_WORKSPACE_PRIVATE_URL:
+            "postgresql://workspace_private_login:secret@127.0.0.1:54335/misharudev_workspace_dev",
+        } satisfies Partial<NodeJS.ProcessEnv>,
+        coordinator,
+      });
+
+      expect(genuineRuntime.providerPort).toBeDefined();
+      expect(isOpenAIWorkspaceConversationAdapter(genuineRuntime.providerPort)).toBe(true);
+      expect(genuineRuntime.openaiAdapter).toBeDefined();
+      expect(isOpenAIWorkspaceConversationAdapter(genuineRuntime.openaiAdapter)).toBe(true);
+    });
+  });
+
+  describe("Internal Orchestrator Kill Switch Enforcement", () => {
+    class StubCoordinator implements WorkspaceCrossSchemaTransactionCoordinator {
+      async withTransaction<T>(): Promise<T> {
+        throw new Error("coordinator_unreachable");
+      }
+    }
+
+    class StubTx1Service extends PostgresWorkspaceTx1Service {
+      executeTx1Calls = 0;
+      constructor(coordinator: WorkspaceCrossSchemaTransactionCoordinator) {
+        super({
+          coordinator,
+          encryptionKey: Buffer.alloc(32, 1),
+          encryptionKeyVersion: "v1",
+          fingerprintSecret: "secret-fingerprint-min-32-chars-length!!",
+        });
+      }
+      override async executeTx1(): Promise<never> {
+        this.executeTx1Calls++;
+        throw new Error("tx1_unreachable_when_kill_switch_active");
+      }
+    }
+
+    class StubTx2Service extends PostgresWorkspaceTx2Service {
+      executeTx2Calls = 0;
+      constructor(coordinator: WorkspaceCrossSchemaTransactionCoordinator) {
+        const dummyRunner = async <T>(): Promise<T> => {
+          throw new Error("runner_unreachable");
+        };
+        super({
+          coordinator,
+          boundaryCoordinator: new PostgresHermesProviderBoundaryCoordinator({ roleRunner: dummyRunner }),
+          quotaCoordinator: new PostgresHermesQuotaCoordinator({ roleRunner: dummyRunner }),
+          providerPort: new OpenAIWorkspaceConversationAdapter(sampleConfig),
+          limits: { concurrencyLimit: 1, dailyProviderCallLimit: 1, leaseTtlSeconds: 30 },
+          tokenSecret: "secret-token-min-32-chars-length!!!!!!!!",
+        });
+      }
+      override async executeTx2(): Promise<never> {
+        this.executeTx2Calls++;
+        throw new Error("tx2_unreachable_when_kill_switch_active");
+      }
+    }
+
+    class StubTx3Service extends PostgresWorkspaceTx3Service {
+      finalizeCalls = 0;
+      constructor(coordinator: WorkspaceCrossSchemaTransactionCoordinator) {
+        super({
+          coordinator,
+          encryptionKey: Buffer.alloc(32, 1),
+          encryptionKeyVersion: "v1",
+          tokenSecret: "secret-token-min-32-chars-length!!!!!!!!",
+        });
+      }
+      override async finalizeResponse(): Promise<never> {
+        this.finalizeCalls++;
+        throw new Error("tx3_unreachable_when_kill_switch_active");
+      }
+    }
+
+    it("21. cuts off internal processConversationMessage immediately prior to TX1 when kill switch is active", async () => {
+      const coordinator = new StubCoordinator();
+      const tx1Service = new StubTx1Service(coordinator);
+      const tx2Service = new StubTx2Service(coordinator);
+      const tx3Service = new StubTx3Service(coordinator);
+
+      const orchestrator = new PostgresWorkspaceConversationOrchestrator({
+        tx1Service,
+        tx2Service,
+        tx3Service,
+        coordinator,
+        encryptionKey: Buffer.alloc(32, 1),
+        encryptionKeyVersion: "v1",
+        isKillSwitchActive: () => true,
+      });
+
+      const outcome = await orchestrator.processConversationMessage(TEST_SUBJECT_ID, {
+        conversationId: TEST_CONVERSATION_ID,
+        messageText: "Mensaje interno cuando kill switch está encendido",
+        idempotencyKey: "internal_idem_kill_switch_test",
+      });
+
+      expect(outcome.kind).toBe("control_unavailable");
+      if (outcome.kind !== "control_unavailable") return;
+      expect(outcome.reason).toBe("workspace_conversation_disabled");
+
+      // Verify ZERO calls to TX1, TX2, TX3
+      expect(tx1Service.executeTx1Calls).toBe(0);
+      expect(tx2Service.executeTx2Calls).toBe(0);
+      expect(tx3Service.finalizeCalls).toBe(0);
+    });
+
+    it("22. cuts off internal processConversationMessage immediately prior to TX1 when isKillSwitchActive callback throws", async () => {
+      const coordinator = new StubCoordinator();
+      const tx1Service = new StubTx1Service(coordinator);
+      const tx2Service = new StubTx2Service(coordinator);
+      const tx3Service = new StubTx3Service(coordinator);
+
+      const orchestrator = new PostgresWorkspaceConversationOrchestrator({
+        tx1Service,
+        tx2Service,
+        tx3Service,
+        coordinator,
+        encryptionKey: Buffer.alloc(32, 1),
+        encryptionKeyVersion: "v1",
+        isKillSwitchActive: () => {
+          throw new Error("dynamic_kill_switch_database_query_failed");
+        },
+      });
+
+      const outcome = await orchestrator.processConversationMessage(TEST_SUBJECT_ID, {
+        conversationId: TEST_CONVERSATION_ID,
+        messageText: "Mensaje interno cuando kill switch callback falla",
+        idempotencyKey: "internal_idem_kill_switch_callback_err_test",
+      });
+
+      expect(outcome.kind).toBe("control_unavailable");
+      if (outcome.kind !== "control_unavailable") return;
+      expect(outcome.reason).toBe("workspace_conversation_disabled");
+
+      // Verify ZERO calls to TX1, TX2, TX3
+      expect(tx1Service.executeTx1Calls).toBe(0);
+      expect(tx2Service.executeTx2Calls).toBe(0);
+      expect(tx3Service.finalizeCalls).toBe(0);
+    });
+
+    it("23. proceeds normally to TX1 when kill switch is inactive", async () => {
+      const coordinator = new StubCoordinator();
+      const tx1Service = new StubTx1Service(coordinator);
+      const tx2Service = new StubTx2Service(coordinator);
+      const tx3Service = new StubTx3Service(coordinator);
+
+      const orchestrator = new PostgresWorkspaceConversationOrchestrator({
+        tx1Service,
+        tx2Service,
+        tx3Service,
+        coordinator,
+        encryptionKey: Buffer.alloc(32, 1),
+        encryptionKeyVersion: "v1",
+        isKillSwitchActive: () => false,
+      });
+
+      const outcome = await orchestrator.processConversationMessage(TEST_SUBJECT_ID, {
+        conversationId: TEST_CONVERSATION_ID,
+        messageText: "Mensaje interno con switch apagado",
+        idempotencyKey: "internal_idem_kill_switch_inactive_test",
+      });
+
+      expect(outcome.kind).toBe("finalization_failed");
+      if (outcome.kind !== "finalization_failed") return;
+      expect(outcome.reason).toBe("tx1_unreachable_when_kill_switch_active");
+      expect(tx1Service.executeTx1Calls).toBe(1);
     });
   });
 });

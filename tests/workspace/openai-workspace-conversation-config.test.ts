@@ -11,6 +11,8 @@ import {
 import {
   readWorkspaceConversationConfig,
   resolveWorkspaceConversationProviderPolicy,
+  parseWorkspaceConversationKillSwitch,
+  WorkspaceConversationConfigError,
 } from "@/lib/workspace/workspace-conversation-config";
 
 const VALID_KEY_HEX =
@@ -339,12 +341,62 @@ describe("EVII-03-LLM-ADAPTER-02: OpenAI Workspace Conversation Config Suite", (
       const configFalse = readWorkspaceConversationConfig(envFalse);
       expect(configFalse.killSwitch).toBe(false);
 
+      const env0 = createValidBaseEnv({
+        NODE_ENV: "development",
+        WORKSPACE_CONVERSATION_PROVIDER: "simulated",
+        WORKSPACE_CONVERSATION_KILL_SWITCH: "0",
+      });
+      const config0 = readWorkspaceConversationConfig(env0);
+      expect(config0.killSwitch).toBe(false);
+
       const envUnset = createValidBaseEnv({
         NODE_ENV: "development",
         WORKSPACE_CONVERSATION_PROVIDER: "simulated",
       });
       const configUnset = readWorkspaceConversationConfig(envUnset);
       expect(configUnset.killSwitch).toBe(false);
+    });
+
+    it("17. normalizes whitespace and casing in WORKSPACE_CONVERSATION_KILL_SWITCH", () => {
+      expect(parseWorkspaceConversationKillSwitch("  TRUE  ")).toBe(true);
+      expect(parseWorkspaceConversationKillSwitch("  True  ")).toBe(true);
+      expect(parseWorkspaceConversationKillSwitch("  1  ")).toBe(true);
+      expect(parseWorkspaceConversationKillSwitch("  FALSE  ")).toBe(false);
+      expect(parseWorkspaceConversationKillSwitch("  False  ")).toBe(false);
+      expect(parseWorkspaceConversationKillSwitch("  0  ")).toBe(false);
+      expect(parseWorkspaceConversationKillSwitch("")).toBe(false);
+      expect(parseWorkspaceConversationKillSwitch("   ")).toBe(false);
+      expect(parseWorkspaceConversationKillSwitch(undefined)).toBe(false);
+    });
+
+    it("18. fails closed with WorkspaceConversationConfigError on unrecognized kill switch values", () => {
+      expect(() => parseWorkspaceConversationKillSwitch("disabled")).toThrow(
+        WorkspaceConversationConfigError
+      );
+      expect(() => parseWorkspaceConversationKillSwitch("yes")).toThrow(
+        WorkspaceConversationConfigError
+      );
+      expect(() => parseWorkspaceConversationKillSwitch("on")).toThrow(
+        WorkspaceConversationConfigError
+      );
+      expect(() => parseWorkspaceConversationKillSwitch("active")).toThrow(
+        WorkspaceConversationConfigError
+      );
+      expect(() => parseWorkspaceConversationKillSwitch("2")).toThrow(
+        WorkspaceConversationConfigError
+      );
+      expect(() => parseWorkspaceConversationKillSwitch("no")).toThrow(
+        WorkspaceConversationConfigError
+      );
+
+      const invalidEnv = createValidBaseEnv({
+        NODE_ENV: "development",
+        WORKSPACE_CONVERSATION_PROVIDER: "simulated",
+        WORKSPACE_CONVERSATION_KILL_SWITCH: "disabled",
+      });
+      expect(() => readWorkspaceConversationConfig(invalidEnv)).toThrow(
+        /invalid_kill_switch_value/
+      );
     });
   });
 });

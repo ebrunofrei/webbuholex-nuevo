@@ -11,7 +11,10 @@ import {
   createWorkspaceConversationRuntime,
   type WorkspaceConversationRuntime,
 } from "./workspace-conversation-runtime";
-import { WorkspaceConversationConfigError } from "./workspace-conversation-config";
+import {
+  WorkspaceConversationConfigError,
+  parseWorkspaceConversationKillSwitch,
+} from "./workspace-conversation-config";
 
 export const MAX_CONVERSATION_BODY_BYTES = 65536 as const; // 64 KB
 
@@ -239,14 +242,28 @@ export function createWorkspaceConversationHandler(
         );
       }
 
-      // 3.5. Kill Switch Gate: Immediate, non-mutating cut-off prior to TX1
-      const rawEnvKillSwitch =
-        (deps.env?.WORKSPACE_CONVERSATION_KILL_SWITCH ??
-          process.env.WORKSPACE_CONVERSATION_KILL_SWITCH)?.trim().toLowerCase();
-      const isKillSwitchActive =
-        deps.isKillSwitchActive !== undefined
-          ? deps.isKillSwitchActive()
-          : rawEnvKillSwitch === "true" || rawEnvKillSwitch === "1";
+      // 3.5. Kill Switch Gate: Immediate, non-mutating cut-off prior to TX1 (Fail-Closed)
+      let isKillSwitchActive = false;
+      try {
+        isKillSwitchActive =
+          deps.isKillSwitchActive !== undefined
+            ? deps.isKillSwitchActive()
+            : parseWorkspaceConversationKillSwitch(
+                deps.env?.WORKSPACE_CONVERSATION_KILL_SWITCH ??
+                  process.env.WORKSPACE_CONVERSATION_KILL_SWITCH
+              );
+      } catch {
+        // Fail-closed: invalid kill switch value or callback error disables service safely with 503
+        return errorResponse(
+          503,
+          "workspace_conversation_disabled",
+          "El servicio de asistente conversacional se encuentra temporalmente deshabilitado por contingencia técnica o error en verificación de control.",
+          {
+            ...responseHeaders,
+            "Retry-After": "300",
+          }
+        );
+      }
 
       if (isKillSwitchActive) {
         return errorResponse(
