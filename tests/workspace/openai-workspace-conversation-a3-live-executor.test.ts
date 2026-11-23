@@ -860,4 +860,269 @@ describe("OpenAI Workspace Conversation A3 Live Executor Final Remediation (EVII
     expect(isDirectCliInvocation("")).toBe(false);
     expect(isDirectCliInvocation("   ")).toBe(false);
   });
+
+  describe("EVII-03-LLM-LIVE-01-A3-LIVE-02-D7: Transport Technical Code Propagation", () => {
+    it("1. propagates ENOTFOUND to transportTechnicalCode while preserving technicalCode=provider_transport_error", async () => {
+      const mock = createStrictTestFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "ENOTFOUND" } });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.stage).toBe("UPSTREAM_ERROR");
+      expect(result.failureClass).toBe("provider_transport_error");
+      expect(result.technicalCode).toBe("provider_transport_error");
+      expect(result.transportTechnicalCode).toBe("ENOTFOUND");
+      expect(result.retryCount).toBe(0);
+      expect(mock.getCalls()).toHaveLength(1);
+      expect(fs.existsSync(testMarkerPath)).toBe(true);
+    });
+
+    it("2. propagates ECONNRESET to transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "ECONNRESET" } });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.transportTechnicalCode).toBe("ECONNRESET");
+      expect(result.technicalCode).toBe("provider_transport_error");
+    });
+
+    it("3. propagates UND_ERR_CONNECT_TIMEOUT to transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.transportTechnicalCode).toBe("UND_ERR_CONNECT_TIMEOUT");
+      expect(result.technicalCode).toBe("provider_transport_error");
+    });
+
+    it("4. propagates UNKNOWN_TRANSPORT_ERROR when cause code is unlisted or arbitrary", async () => {
+      const mock = createStrictTestFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "ARBITRARY_UNLISTED_CODE" } });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.transportTechnicalCode).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(result.technicalCode).toBe("provider_transport_error");
+    });
+
+    it("5. preserves timeout classification without setting transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        const abortErr = new Error("The operation was aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.stage).toBe("TIMEOUT");
+      expect(result.technicalCode).toBe("provider_timeout");
+      expect(result.transportTechnicalCode).toBeUndefined();
+    });
+
+    it("6. preserves HTTP 401 response without setting transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        return new Response(JSON.stringify({ error: { message: "Invalid API key" } }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.httpStatus).toBe(401);
+      expect(result.technicalCode).toBe("provider_rejected");
+      expect(result.transportTechnicalCode).toBeUndefined();
+    });
+
+    it("7. preserves HTTP 429 response without setting transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.httpStatus).toBe(429);
+      expect(result.technicalCode).toBe("provider_transport_error");
+      expect(result.transportTechnicalCode).toBeUndefined();
+    });
+
+    it("8. preserves HTTP 500 response without setting transportTechnicalCode", async () => {
+      const mock = createStrictTestFetch(async () => {
+        return new Response(JSON.stringify({ error: { message: "Internal server error" } }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.httpStatus).toBe(500);
+      expect(result.technicalCode).toBe("provider_transport_error");
+      expect(result.transportTechnicalCode).toBeUndefined();
+    });
+
+    it("9. successful execution leaves transportTechnicalCode undefined and leaks no assistant text", async () => {
+      const mock = createStrictTestFetch(async () => {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: "assistant", content: "Super confidential legal answer" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(true);
+      expect(result.transportTechnicalCode).toBeUndefined();
+      expect("assistantText" in result).toBe(false);
+      expect("assistantContentSnippet" in result).toBe(false);
+
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain("Super confidential legal answer");
+      expect(serialized).not.toContain(validSyntheticApiKey);
+      expect(serialized).not.toContain("Bearer");
+    });
+
+    it("10. transport error telemetry serializes safely without secrets or arbitrary error messages", async () => {
+      const mock = createStrictTestFetch(async () => {
+        const error = new Error(`Connection reset with bearer token: Bearer ${validSyntheticApiKey}`);
+        Object.assign(error, { cause: { code: "ECONNRESET" } });
+        throw error;
+      });
+
+      const runner = new OpenAIA3OfflineTestRunner(
+        {
+          liveIndicator: "ENABLED",
+          ticketAuthorization: expectedAuthToken,
+          expectedAuthorizationToken: expectedAuthToken,
+          apiKey: validSyntheticApiKey,
+        },
+        testMarkerPath,
+        mock.fetchFn
+      );
+
+      const result = await runner.execute();
+      expect(result.ok).toBe(false);
+      expect(result.transportTechnicalCode).toBe("ECONNRESET");
+
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain(validSyntheticApiKey);
+      expect(serialized).not.toContain("Bearer");
+      expect(serialized).not.toContain("Connection reset with bearer token");
+    });
+  });
 });

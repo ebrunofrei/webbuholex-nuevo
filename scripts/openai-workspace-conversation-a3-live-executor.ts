@@ -7,6 +7,7 @@ import {
   type WorkspaceConversationFetchFn,
   type WorkspaceConversationDiagnosticEvent,
   type WorkspaceConversationDiagnosticLogger,
+  type SanitizedTransportErrorCode,
 } from "../lib/workspace/adapters/openai-workspace-conversation-adapter";
 import {
   OPENAI_CHAT_COMPLETIONS_ENDPOINT,
@@ -469,6 +470,7 @@ export interface A3ExecutionTelemetry {
   readonly failureClass?: string | undefined;
   readonly responseContractValid: boolean;
   readonly technicalCode?: string | undefined;
+  readonly transportTechnicalCode?: SanitizedTransportErrorCode | undefined;
 }
 
 // =========================================================================
@@ -617,6 +619,12 @@ export abstract class OpenAIA3ExecutorCore {
     if (!outcome.ok) {
       const stage: A3ExecutionStage =
         outcome.code === "provider_timeout" ? "TIMEOUT" : "UPSTREAM_ERROR";
+
+      const transportTechnicalCode =
+        outcome.code === "provider_transport_error" && lastDiagnostic?.technicalCode
+          ? lastDiagnostic.technicalCode
+          : undefined;
+
       return {
         stage,
         ok: false,
@@ -634,6 +642,7 @@ export abstract class OpenAIA3ExecutorCore {
         failureClass: failureClass ?? outcome.code,
         responseContractValid: false,
         technicalCode: outcome.code,
+        ...(transportTechnicalCode !== undefined ? { transportTechnicalCode } : {}),
       };
     }
 
