@@ -4,6 +4,7 @@ import {
   MAX_OPENAI_RESPONSE_BYTES,
   isOpenAIWorkspaceConversationAdapter,
   OPENAI_WORKSPACE_ADAPTER_KIND,
+  classifySanitizedTransportError,
   type WorkspaceConversationFetchFn,
   type WorkspaceConversationDiagnosticEvent,
   type WorkspaceConversationDiagnosticLogger,
@@ -1690,6 +1691,288 @@ describe("EVII-03-LLM-ADAPTER-02: OpenAI Workspace Conversation Adapter Suite", 
       if (outcome.kind !== "finalization_failed") return;
       expect(outcome.reason).toBe("tx1_unreachable_when_kill_switch_active");
       expect(tx1Service.executeTx1Calls).toBe(1);
+    });
+  });
+
+  describe("EVII-03-LLM-LIVE-01-A3-LIVE-02-D6: Sanitized Transport Observability", () => {
+    it("1. classifies cause.code = ENOTFOUND into closed list", () => {
+      const err = new Error("fetch failed", { cause: { code: "ENOTFOUND" } });
+      expect(classifySanitizedTransportError(err)).toBe("ENOTFOUND");
+    });
+
+    it("2. classifies cause.code = ECONNRESET into closed list", () => {
+      const err = new Error("fetch failed", { cause: { code: "ECONNRESET" } });
+      expect(classifySanitizedTransportError(err)).toBe("ECONNRESET");
+    });
+
+    it("3. classifies cause.code = UND_ERR_CONNECT_TIMEOUT into closed list", () => {
+      const err = new Error("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+      expect(classifySanitizedTransportError(err)).toBe("UND_ERR_CONNECT_TIMEOUT");
+    });
+
+    it("4. classifies TLS certificate cause codes into closed list", () => {
+      const err1 = new Error("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } });
+      const err2 = new Error("fetch failed", { cause: { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" } });
+      expect(classifySanitizedTransportError(err1)).toBe("CERT_HAS_EXPIRED");
+      expect(classifySanitizedTransportError(err2)).toBe("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+    });
+
+    it("5. classifies direct error.code recognized in closed list", () => {
+      const directErr = Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" });
+      expect(classifySanitizedTransportError(directErr)).toBe("ECONNREFUSED");
+    });
+
+    it("6. classifies unrecognized arbitrary code safely as UNKNOWN_TRANSPORT_ERROR", () => {
+      const err = new Error("fetch failed", { cause: { code: "MALICIOUS_UNTRUSTED_INJECTION_CODE" } });
+      expect(classifySanitizedTransportError(err)).toBe("UNKNOWN_TRANSPORT_ERROR");
+    });
+
+    it("7. classifies error without cause as UNKNOWN_TRANSPORT_ERROR", () => {
+      const err = new Error("plain network socket failure");
+      expect(classifySanitizedTransportError(err)).toBe("UNKNOWN_TRANSPORT_ERROR");
+    });
+
+    it("8. classifies primitive error values safely as UNKNOWN_TRANSPORT_ERROR", () => {
+      expect(classifySanitizedTransportError("string failure")).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(500)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(false)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(null)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(undefined)).toBe("UNKNOWN_TRANSPORT_ERROR");
+    });
+
+    it("9. classifies non-interpretable cause property safely as UNKNOWN_TRANSPORT_ERROR", () => {
+      const errNumberCause = { cause: 12345 };
+      const errNullCause = { cause: null };
+      const errStringCause = { cause: "non-object" };
+      expect(classifySanitizedTransportError(errNumberCause)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(errNullCause)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(errStringCause)).toBe("UNKNOWN_TRANSPORT_ERROR");
+    });
+
+    it("10. handles anomalous objects with throwing getters without throwing exceptions", () => {
+      const throwingCauseObj = {
+        get cause() {
+          throw new Error("GETTER_EXPLODED");
+        },
+        get code() {
+          throw new Error("GETTER_EXPLODED");
+        },
+      };
+      const throwingNestedCodeObj = {
+        cause: {
+          get code() {
+            throw new Error("NESTED_GETTER_EXPLODED");
+          },
+        },
+      };
+      expect(classifySanitizedTransportError(throwingCauseObj)).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(classifySanitizedTransportError(throwingNestedCodeObj)).toBe("UNKNOWN_TRANSPORT_ERROR");
+    });
+
+    it("11. never extracts or exposes secrets from error message", () => {
+      const leakAttemptError = new Error(`Connection failed with key ${TEST_API_KEY}`);
+      const code = classifySanitizedTransportError(leakAttemptError);
+      expect(code).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(code).not.toContain(TEST_API_KEY);
+    });
+
+    it("12. never extracts or exposes Bearer auth tokens from error message", () => {
+      const leakBearerError = new Error("Authorization: Bearer confidential_auth_token_value");
+      const code = classifySanitizedTransportError(leakBearerError);
+      expect(code).toBe("UNKNOWN_TRANSPORT_ERROR");
+      expect(code).not.toContain("Bearer");
+    });
+
+    it("13-15. adapter dispatch emits sanitized technicalCode in diagnostic event while preserving provider_transport_error outcome", async () => {
+      const loggedEvents: WorkspaceConversationDiagnosticEvent[] = [];
+      const testLogger: WorkspaceConversationDiagnosticLogger = {
+        log: (event) => {
+          loggedEvents.push(event);
+        },
+      };
+
+      const mock = createStrictMockFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "ENOTFOUND" } });
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: sampleConfig,
+        logger: testLogger,
+        fetchFn: mock.fetchFn,
+      });
+
+      const outcome = await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      // Functional outcome preservation (Rule 15)
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.code).toBe("provider_transport_error");
+      expect(outcome.message).toBe("openai_transport_connection_error");
+
+      // Telemetry contract (Rule 13, 14)
+      expect(loggedEvents).toHaveLength(1);
+      const event = loggedEvents[0];
+      expect(event).toBeDefined();
+      expect(event?.failureClass).toBe("provider_transport_error");
+      expect(event?.technicalCode).toBe("ENOTFOUND");
+
+      const serialized = JSON.stringify(event);
+      expect(serialized).not.toContain(TEST_API_KEY);
+      expect(serialized).not.toContain("Bearer");
+      expect(serialized).not.toContain("despido arbitrario");
+    });
+
+    it("16. preserves upstream HTTP response classification and does not override failureClass with transport error", async () => {
+      const loggedEvents: WorkspaceConversationDiagnosticEvent[] = [];
+      const testLogger: WorkspaceConversationDiagnosticLogger = {
+        log: (event) => {
+          loggedEvents.push(event);
+        },
+      };
+
+      const mock = createStrictMockFetch(async () => {
+        return new Response("Bad gateway", { status: 502 });
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: sampleConfig,
+        logger: testLogger,
+        fetchFn: mock.fetchFn,
+      });
+
+      const outcome = await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      expect(outcome.ok).toBe(false);
+      expect(loggedEvents).toHaveLength(1);
+      const event = loggedEvents[0];
+      expect(event?.upstreamStatus).toBe(502);
+      expect(event?.failureClass).toBe("provider_http_5xx");
+      expect(event?.technicalCode).toBeUndefined();
+    });
+
+    it("17. preserves timeout classification without overriding with transport error", async () => {
+      const loggedEvents: WorkspaceConversationDiagnosticEvent[] = [];
+      const testLogger: WorkspaceConversationDiagnosticLogger = {
+        log: (event) => {
+          loggedEvents.push(event);
+        },
+      };
+
+      const mock = createStrictMockFetch(async () => {
+        const slowStream = new ReadableStream({
+          start() {
+            // Hanging stream
+          },
+        });
+        return new Response(slowStream, { status: 200 });
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: {
+          ...sampleConfig,
+          timeoutMs: 30,
+        },
+        logger: testLogger,
+        fetchFn: mock.fetchFn,
+      });
+
+      const outcome = await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.code).toBe("provider_timeout");
+      expect(loggedEvents).toHaveLength(1);
+      const event = loggedEvents[0];
+      expect(event?.failureClass).toBe("provider_timeout");
+      expect(event?.timeout).toBe(true);
+    });
+
+    it("18. preserves AbortError classification without overriding with transport error", async () => {
+      const loggedEvents: WorkspaceConversationDiagnosticEvent[] = [];
+      const testLogger: WorkspaceConversationDiagnosticLogger = {
+        log: (event) => {
+          loggedEvents.push(event);
+        },
+      };
+
+      const mock = createStrictMockFetch(async () => {
+        const abortErr = new Error("The operation was aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: sampleConfig,
+        logger: testLogger,
+        fetchFn: mock.fetchFn,
+      });
+
+      const outcome = await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.code).toBe("provider_timeout");
+      expect(loggedEvents).toHaveLength(1);
+      const event = loggedEvents[0];
+      expect(event?.failureClass).toBe("provider_timeout");
+      expect(event?.timeout).toBe(true);
+    });
+
+    it("19. enforces zero additional retries on transport failures (exactly 1 fetch call)", async () => {
+      const mock = createStrictMockFetch(async () => {
+        throw new Error("fetch failed", { cause: { code: "ECONNRESET" } });
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: sampleConfig,
+        fetchFn: mock.fetchFn,
+      });
+
+      await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      expect(mock.getCallCount()).toBe(1);
+    });
+
+    it("20. operates with zero real HTTP requests using simulated mock fetch", async () => {
+      let networkCalled = false;
+      const mock = createStrictMockFetch(async () => {
+        networkCalled = true;
+        throw new Error("fetch failed", { cause: { code: "EAI_AGAIN" } });
+      });
+
+      const adapter = new OpenAIWorkspaceConversationAdapter({
+        config: sampleConfig,
+        fetchFn: mock.fetchFn,
+      });
+
+      const outcome = await adapter.dispatchWorkspaceConversation({
+        operationId: TEST_OPERATION_ID,
+        subjectId: TEST_SUBJECT_ID,
+        payload: samplePayload,
+      });
+
+      expect(outcome.ok).toBe(false);
+      expect(networkCalled).toBe(true);
     });
   });
 });

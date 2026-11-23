@@ -42,6 +42,95 @@ export type WorkspaceConversationDiagnosticFailureClass =
   | "provider_payload_invalid"
   | "provider_unknown_failure";
 
+export const SANITIZED_TRANSPORT_ERROR_CODES = [
+  // DNS
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  // RED / SOCKET
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EPERM",
+  "EACCES",
+  // UNDICI / NODE FETCH
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  // TLS / CERTIFICATES
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "CERT_HAS_EXPIRED",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  // LOCAL VALIDATION
+  "ERR_INVALID_CHAR",
+  "ERR_INVALID_URL",
+] as const;
+
+export type SanitizedTransportErrorCode =
+  | (typeof SANITIZED_TRANSPORT_ERROR_CODES)[number]
+  | "UNKNOWN_TRANSPORT_ERROR";
+
+export function isRecognizedTransportCode(
+  val: unknown
+): val is (typeof SANITIZED_TRANSPORT_ERROR_CODES)[number] {
+  if (typeof val !== "string") {
+    return false;
+  }
+  for (const code of SANITIZED_TRANSPORT_ERROR_CODES) {
+    if (val === code) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeGetProperty(target: unknown, key: "code" | "cause"): unknown {
+  if (typeof target !== "object" || target === null) {
+    return undefined;
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc && "value" in desc) {
+      return desc.value;
+    }
+    return Reflect.get(target, key);
+  } catch {
+    return undefined;
+  }
+}
+
+export function classifySanitizedTransportError(
+  error: unknown
+): SanitizedTransportErrorCode {
+  if (typeof error !== "object" || error === null) {
+    return "UNKNOWN_TRANSPORT_ERROR";
+  }
+
+  try {
+    // 1. Prefer error.cause.code if present and in the closed list
+    const cause = safeGetProperty(error, "cause");
+    if (typeof cause === "object" && cause !== null) {
+      const causeCode = safeGetProperty(cause, "code");
+      if (isRecognizedTransportCode(causeCode)) {
+        return causeCode;
+      }
+    }
+
+    // 2. Consider direct error.code if present and in the closed list
+    const directCode = safeGetProperty(error, "code");
+    if (isRecognizedTransportCode(directCode)) {
+      return directCode;
+    }
+
+    return "UNKNOWN_TRANSPORT_ERROR";
+  } catch {
+    return "UNKNOWN_TRANSPORT_ERROR";
+  }
+}
+
 export interface WorkspaceConversationDiagnosticEvent {
   readonly event:
     | "workspace_provider_dispatch_failure"
@@ -61,6 +150,7 @@ export interface WorkspaceConversationDiagnosticEvent {
     readonly completionTokens?: number;
     readonly totalTokens?: number;
   };
+  readonly technicalCode?: SanitizedTransportErrorCode;
 }
 
 export interface WorkspaceConversationDiagnosticLogger {
@@ -890,6 +980,8 @@ export class OpenAIWorkspaceConversationAdapter
         };
       }
 
+      const technicalCode = classifySanitizedTransportError(error);
+
       this.emitDiagnostic({
         event: "workspace_provider_dispatch_failure",
         provider: "openai",
@@ -900,6 +992,7 @@ export class OpenAIWorkspaceConversationAdapter
         elapsedMs,
         retryCount: 0,
         requestId,
+        technicalCode,
       });
       return {
         ok: false,
