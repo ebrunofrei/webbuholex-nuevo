@@ -1,3 +1,5 @@
-import { WorkspacePlaceholder } from "@/components/workspace/workspace-placeholder";
+import { WorkspaceDashboard } from "@/components/workspace/workspace-dashboard";
 
-export default function WorkspaceHomePage() { return <WorkspacePlaceholder title="Inicio" description="Resumen privado de proyectos, documentos y actividad. No contiene datos simulados." />; }
+export default function WorkspaceHomePage() {
+  return <WorkspaceDashboard />;
+}

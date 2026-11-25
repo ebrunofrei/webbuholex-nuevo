@@ -1,0 +1,509 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+  max-width: 1080px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+}
+
+/* Bienvenida Institucional */
+.welcomeSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-bottom: 1.75rem;
+  border-bottom: 1px solid var(--bl-border, #e8e8e8);
+  min-width: 0;
+}
+
+.institutionalBadge {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold, #c78b2d);
+  background-color: #fcf9f2;
+  border: 1px solid #e8dcbf;
+  border-radius: 4px;
+  padding: 0.25rem 0.65rem;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.welcomeHeading {
+  margin: 0.25rem 0 0;
+  font: 700 clamp(1.6rem, 3.5vw, 2.5rem) Georgia, serif;
+  color: var(--bl-ink, #102a2e);
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.welcomeDescription {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--bl-muted, #6b7280);
+  max-width: 760px;
+  word-break: break-word;
+}
+
+/* Identidad Cognitiva - MisharuDeep */
+.cognitiveCard {
+  background: linear-gradient(135deg, #102a2e 0%, #163f45 100%);
+  color: #ffffff;
+  border-radius: 10px;
+  padding: clamp(1.25rem, 3vw, 2.25rem);
+  box-shadow: 0 10px 25px rgba(16, 42, 46, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.cognitiveHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.cognitiveTag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--gold, #c78b2d);
+  word-break: break-word;
+}
+
+.cognitiveTitle {
+  margin: 0;
+  font: 700 clamp(1.4rem, 2.8vw, 2rem) Georgia, serif;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.cognitiveSubtitle {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: #b8cfcc;
+  word-break: break-word;
+}
+
+.cognitiveDescription {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.6;
+  color: #d7e4e2;
+  max-width: 720px;
+  word-break: break-word;
+}
+
+.cognitiveActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.primaryActionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 1.6rem;
+  background-color: var(--gold, #c78b2d);
+  color: #102a2e;
+  font-weight: 700;
+  font-size: 0.9rem;
+  text-decoration: none;
+  border-radius: 6px;
+  min-height: 44px;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: center;
+  border: 1px solid #deb86a;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+
+.primaryActionButton:hover {
+  background-color: #d6af69;
+}
+
+.cognitiveSecondaryLink {
+  color: #e9f0ef;
+  font-size: 0.88rem;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  word-break: break-word;
+}
+
+.cognitiveSecondaryLink:hover {
+  color: #ffffff;
+}
+
+/* Cuadrícula de Actividad Principal */
+.activityGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 2rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.sectionBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  background-color: #ffffff;
+  border: 1px solid var(--bl-border, #e8e8e8);
+  border-radius: 8px;
+  padding: 1.5rem;
+  box-shadow: 0 4px 12px rgba(16, 42, 46, 0.04);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.sectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--bl-border, #e8e8e8);
+  min-width: 0;
+}
+
+.sectionHeading {
+  margin: 0;
+  font: 700 1.25rem Georgia, serif;
+  color: var(--bl-ink, #102a2e);
+  word-break: break-word;
+}
+
+.sectionActionLink {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--bl-ink, #102a2e);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  word-break: break-word;
+}
+
+.sectionActionLink:hover {
+  text-decoration: underline;
+}
+
+/* Listados y Tarjetas */
+.itemsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.itemCard {
+  border: 1px solid var(--bl-border, #e8e8e8);
+  border-radius: 6px;
+  padding: 1rem 1.15rem;
+  background-color: #fdfdfc;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.itemCard:hover {
+  border-color: #cdd5d4;
+  box-shadow: 0 2px 6px rgba(16, 42, 46, 0.05);
+}
+
+.cardTopRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.itemTitle {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--bl-ink, #102a2e);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.itemDescription {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--bl-muted, #6b7280);
+  word-break: break-word;
+}
+
+.itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.75rem;
+  color: #889290;
+  margin-top: 0.25rem;
+  word-break: break-word;
+}
+
+.cardFooter {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+  min-width: 0;
+}
+
+.cardActionLink {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--bl-ink, #102a2e);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 36px;
+  word-break: break-word;
+}
+
+.cardActionLink:hover {
+  text-decoration: underline;
+}
+
+/* Insignias */
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  border-radius: 3px;
+  text-transform: capitalize;
+  word-break: break-word;
+}
+
+.badgeActive {
+  background-color: #e6f4ea;
+  color: #137333;
+}
+
+.badgeArchived {
+  background-color: #f1f3f4;
+  color: #5f6368;
+}
+
+/* Estados Asíncronos */
+.stateFeedback {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--bl-muted, #6b7280);
+  word-break: break-word;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.75rem;
+  padding: 1.75rem 1rem;
+  background-color: #faf8f5;
+  border-radius: 6px;
+  border: 1px dashed #ded7cc;
+  min-width: 0;
+}
+
+.emptyStateTitle {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--bl-ink, #102a2e);
+  word-break: break-word;
+}
+
+.emptyStateText {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--bl-muted, #6b7280);
+  max-width: 360px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.emptyStateButton {
+  margin-top: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 1rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--bl-ink, #102a2e);
+  background-color: #ffffff;
+  border: 1px solid var(--bl-border, #d1d5db);
+  border-radius: 4px;
+  text-decoration: none;
+  min-height: 36px;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.emptyStateButton:hover {
+  background-color: #f4efe6;
+}
+
+.errorState {
+  padding: 1.25rem;
+  border-radius: 6px;
+  background-color: #fef3f2;
+  border-left: 4px solid var(--bl-error, #b42318);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.errorHeading {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--bl-error, #b42318);
+  word-break: break-word;
+}
+
+.errorMessage {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #7a271a;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+/* Sección de Jurisprudencia Pública */
+.jurisprudenceSection {
+  background-color: #ffffff;
+  border: 1px solid var(--bl-border, #e8e8e8);
+  border-left: 4px solid var(--gold, #c78b2d);
+  border-radius: 8px;
+  padding: 1.75rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  box-shadow: 0 4px 12px rgba(16, 42, 46, 0.04);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.jurisprudenceContent {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-width: 680px;
+  min-width: 0;
+}
+
+.jurisprudenceHeading {
+  margin: 0;
+  font: 700 1.25rem Georgia, serif;
+  color: var(--bl-ink, #102a2e);
+  word-break: break-word;
+}
+
+.jurisprudenceText {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--bl-muted, #6b7280);
+  word-break: break-word;
+}
+
+.jurisprudenceNotice {
+  margin: 0.25rem 0 0;
+  font-size: 0.78rem;
+  color: #889290;
+  word-break: break-word;
+}
+
+.jurisprudenceButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.65rem 1.35rem;
+  background-color: #ffffff;
+  color: var(--bl-ink, #102a2e);
+  border: 1px solid var(--bl-ink, #102a2e);
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.88rem;
+  text-decoration: none;
+  min-height: 44px;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.jurisprudenceButton:hover {
+  background-color: var(--bl-ink, #102a2e);
+  color: #ffffff;
+}
+
+/* Responsividad */
+@media (max-width: 768px) {
+  .activityGrid {
+    grid-template-columns: 100%;
+  }
+
+  .cognitiveCard {
+    padding: 1.25rem;
+  }
+
+  .jurisprudenceSection {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 360px) {
+  .welcomeHeading {
+    font-size: 1.45rem;
+  }
+
+  .cognitiveCard {
+    padding: 1rem;
+  }
+
+  .primaryActionButton,
+  .jurisprudenceButton {
+    width: 100%;
+  }
+
+  .sectionBlock {
+    padding: 1rem;
+  }
+}
