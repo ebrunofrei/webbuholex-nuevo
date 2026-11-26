@@ -48,7 +48,7 @@ describe("EVII-04-FRONTEND-01D: Consolidación de Navegación Privada /app (N1-N
   it("N2: las cinco entradas tienen las etiquetas y rutas canónicas aprobadas", () => {
     const expected = [
       { label: "Inicio", href: "/app", id: "workspace-home" },
-      { label: "MisharuDeep", href: "/app/asistente", id: "workspace-assistant" },
+      { label: "Sala de Deliberación", href: "/app/asistente", id: "workspace-assistant" },
       { label: "Proyectos", href: "/app/proyectos", id: "workspace-projects" },
       { label: "Automatizaciones", href: "/app/automatizaciones", id: "workspace-automation" },
       { label: "Cuenta", href: "/app/cuenta", id: "workspace-account" },
@@ -57,11 +57,11 @@ describe("EVII-04-FRONTEND-01D: Consolidación de Navegación Privada /app (N1-N
     expect(workspaceNavigation.map((item) => ({ label: item.label, href: item.href, id: item.id }))).toEqual(expected);
   });
 
-  // N3: MisharuDeep conserva /app/asistente
-  it("N3: MisharuDeep conserva la ruta /app/asistente y mantiene visibilidad visible", () => {
+  // N3: Sala de Deliberación conserva /app/asistente
+  it("N3: Sala de Deliberación conserva la ruta /app/asistente y mantiene visibilidad visible", () => {
     const assistant = workspaceNavigation.find((i) => i.id === "workspace-assistant");
     expect(assistant).toBeDefined();
-    expect(assistant?.label).toBe("MisharuDeep");
+    expect(assistant?.label).toBe("Sala de Deliberación");
     expect(assistant?.href).toBe("/app/asistente");
     expect(assistant?.accessLevel).toBe("authenticated");
     expect(assistant?.visibility).toBe("visible");
@@ -123,7 +123,7 @@ describe("EVII-04-FRONTEND-01D: Consolidación de Navegación Privada /app (N1-N
     routeState.pathname = "/app";
     const { rerender } = render(<WorkspaceNavigation items={workspaceNavigation} />);
     const homeLink = screen.getByRole("link", { name: /^Inicio/i });
-    const assistantLink = screen.getByRole("link", { name: /^MisharuDeep/i });
+    const assistantLink = screen.getByRole("link", { name: /^Sala de Deliberación/i });
     expect(homeLink).toHaveAttribute("aria-current", "page");
     expect(assistantLink).not.toHaveAttribute("aria-current");
 
@@ -168,9 +168,9 @@ describe("EVII-04-FRONTEND-01D: Consolidación de Navegación Privada /app (N1-N
     expect(automationLink.querySelector("small")?.textContent).toBe("Próximamente");
     expect(accountLink.querySelector("small")?.textContent).toBe("Próximamente");
 
-    // Inicio, MisharuDeep y Proyectos son visible (sin insignia)
+    // Inicio, Sala de Deliberación y Proyectos son visible (sin insignia)
     const homeLink = screen.getByRole("link", { name: /^Inicio/i });
-    const assistantLink = screen.getByRole("link", { name: /^MisharuDeep/i });
+    const assistantLink = screen.getByRole("link", { name: /^Sala de Deliberación/i });
     const projectsLink = screen.getByRole("link", { name: /^Proyectos/i });
     expect(homeLink.querySelector("small")).toBeNull();
     expect(assistantLink.querySelector("small")).toBeNull();

@@ -2,7 +2,8 @@
   display: flex;
   flex-direction: column;
   gap: 2rem;
-  max-width: 1040px;
+  max-width: 1080px;
+  width: 100%;
 }
 
 .header {
@@ -249,27 +250,56 @@
 
 .cardActions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.viewDossierLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.5rem 0.85rem;
+  background-color: var(--md-surface, #ffffff);
+  color: var(--md-text-primary, #0d1b2a);
+  text-decoration: none;
+  border: 1px solid var(--md-border, #d0dbe5);
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  min-height: 38px;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.viewDossierLink:hover {
+  background-color: var(--md-surface-subtle, #eef3f6);
+  border-color: var(--md-border-focus, #2a6f97);
 }
 
 .openAssistantLink {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
-  padding: 0.55rem 1rem;
-  background-color: var(--bl-ink, #102a2e);
-  color: #ffffff;
+  gap: 0.35rem;
+  padding: 0.5rem 0.95rem;
+  background-color: var(--md-action-primary, #1b4965);
+  color: var(--md-action-primary-text, #ffffff);
   text-decoration: none;
+  border: 1px solid var(--md-action-primary, #1b4965);
   border-radius: 6px;
-  font-size: 0.825rem;
+  font-size: 0.8125rem;
   font-weight: 600;
+  white-space: nowrap;
   min-height: 38px;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .openAssistantLink:hover {
-  background-color: #1d4b50;
+  background-color: var(--md-action-primary-hover, #133950);
+  border-color: var(--md-action-primary-hover, #133950);
 }
 
 .emptyState {
@@ -331,4 +361,17 @@
   text-align: center;
   color: var(--bl-muted, #6b7280);
   font-size: 0.9rem;
+}
+
+@media (max-width: 480px) {
+  .cardActions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .viewDossierLink,
+  .openAssistantLink {
+    width: 100%;
+    justify-content: center;
+  }
 }

@@ -19,7 +19,7 @@ export const authNavigation: readonly NavigationItem[] = [
 
 export const workspaceNavigation: readonly NavigationItem[] = [
   { id: "workspace-home", label: "Inicio", href: "/app", accessLevel: "authenticated", visibility: "visible", icon: "home", activeMatch: "exact" },
-  { id: "workspace-assistant", label: "MisharuDeep", href: "/app/asistente", accessLevel: "authenticated", visibility: "visible", icon: "assistant", activeMatch: "prefix" },
+  { id: "workspace-assistant", label: "Sala de Deliberación", href: "/app/asistente", accessLevel: "authenticated", visibility: "visible", icon: "assistant", activeMatch: "prefix" },
   { id: "workspace-projects", label: "Proyectos", href: "/app/proyectos", accessLevel: "authenticated", visibility: "visible", icon: "projects", activeMatch: "prefix" },
   { id: "workspace-automation", label: "Automatizaciones", href: "/app/automatizaciones", accessLevel: "premium", visibility: "reserved", icon: "automation", activeMatch: "prefix" },
   { id: "workspace-account", label: "Cuenta", href: "/app/cuenta", accessLevel: "authenticated", visibility: "reserved", icon: "account", activeMatch: "prefix" },

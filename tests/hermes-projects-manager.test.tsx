@@ -36,10 +36,11 @@ describe("HermesProjectsManager Component", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/No tiene proyectos registrados/i)).toBeInTheDocument();
-      expect(screen.getByText(/conversaciones orientadas con MisharuDeep/i)).toBeInTheDocument();
+      expect(screen.getByText(/consultas orientadas en la Sala de Deliberación con MisharuDeep/i)).toBeInTheDocument();
       expect(screen.queryByText(/asistente Hermes/i)).not.toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: /Comenzar con un proyecto/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Comenzar con un proyecto/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /\+ Crear nuevo proyecto/i })).toBeInTheDocument();
   });
 
   it("renders project cards and links to assistant", async () => {
@@ -72,8 +73,11 @@ describe("HermesProjectsManager Component", () => {
       expect(screen.getByText(/Activo/i)).toBeInTheDocument();
     });
 
-    const assistantLink = screen.getByRole("link", { name: /Abrir en MisharuDeep/i });
+    const assistantLink = screen.getByRole("link", { name: /Abrir Sala de Deliberación/i });
     expect(assistantLink).toHaveAttribute("href", "/app/asistente?projectId=proj-111");
+
+    const dossierLink = screen.getByRole("link", { name: /Ver expediente/i });
+    expect(dossierLink).toHaveAttribute("href", "/app/proyectos/proj-111");
   });
 
   it("creates a new project and prepends it to the list", async () => {
@@ -110,7 +114,7 @@ describe("HermesProjectsManager Component", () => {
       expect(screen.getByText(/No tiene proyectos registrados/i)).toBeInTheDocument();
     });
 
-    const openFormBtn = screen.getByRole("button", { name: /Comenzar con un proyecto/i });
+    const openFormBtn = screen.getByRole("button", { name: /\+ Crear nuevo proyecto/i });
     fireEvent.click(openFormBtn);
 
     const nameInput = screen.getByLabelText(/Nombre del proyecto \*/i);
@@ -151,10 +155,10 @@ describe("HermesProjectsManager Component", () => {
     render(<HermesProjectsManager />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Comenzar con un proyecto/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\+ Crear nuevo proyecto/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Comenzar con un proyecto/i }));
+    fireEvent.click(screen.getByRole("button", { name: /\+ Crear nuevo proyecto/i }));
 
     const saveBtn = screen.getByRole("button", { name: /Guardar proyecto/i });
     expect(saveBtn).toBeDisabled();

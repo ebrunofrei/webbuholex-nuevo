@@ -226,17 +226,8 @@ export function HermesProjectsManager() {
           <h2>No tiene proyectos registrados</h2>
           <p>
             Cree un primer proyecto para estructurar sus asuntos legales e iniciar
-            conversaciones orientadas con MisharuDeep.
+            consultas orientadas en la Sala de Deliberación con MisharuDeep.
           </p>
-          {!isFormOpen && (
-            <button
-              type="button"
-              className={styles.createButton}
-              onClick={() => setIsFormOpen(true)}
-            >
-              Comenzar con un proyecto
-            </button>
-          )}
         </div>
       ) : (
         <>
@@ -255,7 +246,12 @@ export function HermesProjectsManager() {
                       {project.lifecycleStatus === "active" ? "Activo" : project.lifecycleStatus}
                     </span>
                   </div>
-                  <h3 className={styles.projectName}>{project.name}</h3>
+                  <Link
+                    href={`/app/proyectos/${encodeURIComponent(project.id)}`}
+                    style={{ textDecoration: "none", color: "inherit" }}
+                  >
+                    <h3 className={styles.projectName}>{project.name}</h3>
+                  </Link>
                   {project.description ? (
                     <p className={styles.projectDescription}>{project.description}</p>
                   ) : (
@@ -270,10 +266,16 @@ export function HermesProjectsManager() {
                 </div>
                 <div className={styles.cardActions}>
                   <Link
+                    href={`/app/proyectos/${encodeURIComponent(project.id)}`}
+                    className={styles.viewDossierLink}
+                  >
+                    Ver expediente&nbsp;→
+                  </Link>
+                  <Link
                     href={`/app/asistente?projectId=${encodeURIComponent(project.id)}`}
                     className={styles.openAssistantLink}
                   >
-                    Abrir en MisharuDeep →
+                    Abrir Sala de Deliberación&nbsp;→
                   </Link>
                 </div>
               </article>
