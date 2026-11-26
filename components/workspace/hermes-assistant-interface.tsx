@@ -1,9 +1,11 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import Link from "next/link";
 import {
   fetchHermesProjects,
+  fetchHermesProject,
   createHermesProject,
   fetchHermesConversations,
   createHermesConversation,
@@ -55,8 +57,15 @@ interface DispatchErrorEntry {
 
 export function HermesAssistantInterface() {
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const initialProjectId = searchParams.get("projectId");
   const initialConversationId = searchParams.get("conversationId");
+  const initialProjectIdRef = useRef(initialProjectId);
 
   // Scope State: "general" vs "project"
   const [scopeKind, setScopeKind] = useState<"general" | "project">(
@@ -65,6 +74,8 @@ export function HermesAssistantInterface() {
 
   // Navigation & Hierarchy State
   const [projects, setProjects] = useState<readonly WorkspaceProjectSummaryDto[]>([]);
+  const [isProjectsLoading, setIsProjectsLoading] = useState<boolean>(true);
+  const [individualProjects, setIndividualProjects] = useState<Record<string, WorkspaceProjectSummaryDto>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId);
   const [conversations, setConversations] = useState<readonly WorkspaceConversationSummaryDto[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(initialConversationId);
@@ -90,11 +101,12 @@ export function HermesAssistantInterface() {
 
   // Draft Protection State (EVII-04-FRONTEND-01A)
   const [pendingTransition, setPendingTransition] = useState<{
-    readonly type: "scope" | "project" | "conversation" | "create_conversation" | "create_project";
+    readonly type: "scope" | "project" | "conversation" | "create_conversation" | "create_project" | "return_to_dossier";
     readonly targetScope?: "general" | "project";
     readonly targetProjectId?: string;
     readonly targetConversationId?: string;
     readonly projectName?: string;
+    readonly returnHref?: string;
   } | null>(null);
 
   const draftStayButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -140,6 +152,7 @@ export function HermesAssistantInterface() {
 
   const loadConversationsSeqRef = useRef<number>(0);
   const loadMessagesSeqRef = useRef<number>(0);
+  const loadProjectSeqRef = useRef<number>(0);
 
   const pendingConversationsRef = useRef<Set<string>>(new Set());
   const draftsByConversationRef = useRef<Map<string, string>>(new Map());
@@ -148,6 +161,40 @@ export function HermesAssistantInterface() {
   const dispatchErrorsByConversationRef = useRef<Map<string, DispatchErrorEntry>>(new Map());
   const pendingCreatedConversationsRef = useRef<Map<string, WorkspaceConversationSummaryDto>>(new Map());
   const optimisticMessagesByConversationRef = useRef<Map<string, Map<string, DecryptedWorkspaceMessageDto>>>(new Map());
+
+  // Coherent Project Selection & Navigation Transition (C3-01 / EVII-04-FRONTEND-01A-R1)
+  const executeProjectSelect = useCallback((projectId: string) => {
+    loadConversationsSeqRef.current++;
+    loadMessagesSeqRef.current++;
+
+    const nextGen = selectionRef.current.generation + 1;
+    selectionRef.current = {
+      scopeKind: "project",
+      projectId,
+      conversationId: null,
+      generation: nextGen,
+    };
+
+    setSelectedProjectId(projectId);
+    routerRef.current.replace(`${pathnameRef.current || "/app/asistente"}?projectId=${projectId}`);
+    setInputText("");
+    setSelectedConversationId(null);
+    setConversations([]);
+    setConversationsNextCursor(null);
+    setHasMoreConversations(false);
+    setLoadingMoreConversations(false);
+    setConversationsPaginationError(null);
+    setPendingArchiveConversation(null);
+    setArchiveError(null);
+    scrollRestoreRef.current = null;
+    setMessages([]);
+    setHasMoreMessages(false);
+    setOlderMessagesCursor(null);
+    setDispatchError(null);
+    setReplayNotice(false);
+    setCurrentIdempotencyKey(generateClientUuid());
+    setIsProcessing(false);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -257,25 +304,81 @@ export function HermesAssistantInterface() {
   useEffect(() => {
     let active = true;
     async function loadProjects() {
+      setIsProjectsLoading(true);
       const res = await fetchHermesProjects({ limit: 50 });
       if (!active || !mountedRef.current) return;
       if (res.ok) {
         setProjects(res.data.items);
         if (res.data.items.length > 0) {
           setSelectedProjectId((prev) => {
-            if (prev && res.data.items.some((p) => p.id === prev)) {
+            if (prev && (res.data.items.some((p) => p.id === prev) || res.data.hasMore)) {
               return prev;
             }
             return res.data.items[0]?.id ?? null;
           });
+
+          // Synchronize URL & context if initialProjectId was foreign and rejected outright (C3-01)
+          const targetInitialId = initialProjectIdRef.current;
+          if (
+            targetInitialId &&
+            !res.data.items.some((p) => p.id === targetInitialId) &&
+            !res.data.hasMore
+          ) {
+            const fallbackId = res.data.items[0]?.id;
+            if (fallbackId) {
+              executeProjectSelect(fallbackId);
+            }
+          }
         }
       }
+      setIsProjectsLoading(false);
     }
     void loadProjects();
     return () => {
       active = false;
     };
-  }, []);
+  }, [executeProjectSelect]);
+
+  // 1b. Resolve individual project if not in projects list (C2-01 / C3-01)
+  useEffect(() => {
+    if (!selectedProjectId || scopeKind !== "project" || isProjectsLoading) return;
+    const inInitialList = projects.some((p) => p.id === selectedProjectId);
+    const alreadyFetchedIndividual = individualProjects[selectedProjectId];
+    if (inInitialList || alreadyFetchedIndividual) return;
+
+    let active = true;
+    const fetchSeq = ++loadProjectSeqRef.current;
+    const targetId = selectedProjectId;
+
+    async function loadIndividualProject() {
+      const res = await fetchHermesProject(targetId);
+      if (!active || !mountedRef.current) return;
+      if (fetchSeq !== loadProjectSeqRef.current) return;
+
+      if (res.ok && res.data.project.id === targetId) {
+        setIndividualProjects((prev) => ({
+          ...prev,
+          [targetId]: res.data.project,
+        }));
+      } else {
+        // Individual resolution failed (unauthorized, 404, or invalid ID) (C3-01)
+        // If user has authorized projects in the initial list, perform a coherent transition
+        // to the first authorized project: selection, conversation, and URL are synchronized.
+        if (projects.length > 0) {
+          const fallbackId = projects[0]?.id ?? null;
+          if (fallbackId) {
+            executeProjectSelect(fallbackId);
+          }
+        }
+        // If user has NO authorized projects, keep unresolved state and allow user to switch to general scope
+      }
+    }
+
+    void loadIndividualProject();
+    return () => {
+      active = false;
+    };
+  }, [selectedProjectId, scopeKind, projects, individualProjects, isProjectsLoading, executeProjectSelect]);
 
   // 2. Load conversations whenever scopeKind or selectedProjectId changes
   const loadConversations = useCallback(async () => {
@@ -713,40 +816,12 @@ export function HermesAssistantInterface() {
     if (newScope === "project" && !selectedProjectId && projects.length > 0) {
       setSelectedProjectId(projects[0]?.id ?? null);
     }
-  };
 
-  const executeProjectSelect = (projectId: string) => {
-    // EVII-04-FRONTEND-01A-R1: State maps are strictly keyed by conversationId;
-    // preserve in-flight operations and recoverable states across project transitions.
-    loadConversationsSeqRef.current++;
-    loadMessagesSeqRef.current++;
-
-    const nextGen = selectionRef.current.generation + 1;
-    selectionRef.current = {
-      scopeKind: "project",
-      projectId,
-      conversationId: null,
-      generation: nextGen,
-    };
-
-    setSelectedProjectId(projectId);
-    setInputText("");
-    setSelectedConversationId(null);
-    setConversations([]);
-    setConversationsNextCursor(null);
-    setHasMoreConversations(false);
-    setLoadingMoreConversations(false);
-    setConversationsPaginationError(null);
-    setPendingArchiveConversation(null);
-    setArchiveError(null);
-    scrollRestoreRef.current = null;
-    setMessages([]);
-    setHasMoreMessages(false);
-    setOlderMessagesCursor(null);
-    setDispatchError(null);
-    setReplayNotice(false);
-    setCurrentIdempotencyKey(generateClientUuid());
-    setIsProcessing(false);
+    if (newScope === "general") {
+      router.replace(pathname || "/app/asistente");
+    } else if (nextProjectId) {
+      router.replace(`${pathname || "/app/asistente"}?projectId=${nextProjectId}`);
+    }
   };
 
   const executeConversationSelect = (convId: string) => {
@@ -943,6 +1018,37 @@ export function HermesAssistantInterface() {
           void executeCreateProject(transition.projectName);
         }
         break;
+      case "return_to_dossier":
+        if (transition.returnHref) {
+          router.push(transition.returnHref);
+        }
+        break;
+    }
+  };
+
+  const handleReturnToDossier = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    // Preserve native multi-tab / modified clicks (Ctrl, Cmd, Shift, Alt, middle click)
+    const isModified = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
+    const isNonPrimary = e.button !== 0;
+
+    if (isModified || isNonPrimary) {
+      return;
+    }
+
+    if (isProcessing) {
+      e.preventDefault();
+      return;
+    }
+
+    if (inputText.trim().length > 0) {
+      e.preventDefault();
+      const targetId = selectedProject?.id ?? selectedProjectId;
+      const returnHref = `/app/proyectos/${targetId}`;
+      setPendingTransition({
+        type: "return_to_dossier",
+        returnHref,
+      });
+      return;
     }
   };
 
@@ -1247,7 +1353,9 @@ export function HermesAssistantInterface() {
     }
   };
 
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const selectedProject =
+    projects.find((p) => p.id === selectedProjectId) ??
+    (selectedProjectId ? individualProjects[selectedProjectId] : undefined);
   const selectedConversation = conversations.find((c) => c.id === selectedConversationId);
   const hasSelectedConvUnresolvedOutcome =
     selectedConversation !== undefined &&
@@ -1434,11 +1542,19 @@ export function HermesAssistantInterface() {
                 {projects.length === 0 ? (
                   <option value="">Sin proyectos registrados</option>
                 ) : (
-                  projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))
+                  <>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                    {selectedProjectId &&
+                      !projects.some((p) => p.id === selectedProjectId) && (
+                        <option value={selectedProjectId}>
+                          {individualProjects[selectedProjectId]?.name ?? "Cargando proyecto..."}
+                        </option>
+                      )}
+                  </>
                 )}
               </select>
             )}
@@ -1550,16 +1666,65 @@ export function HermesAssistantInterface() {
       <section className={styles.chatArea} aria-label="Espacio conversacional MisharuDeep">
         <header className={styles.chatHeader}>
           <div className={styles.headerLeft}>
-            <h2 className={styles.chatTitle}>MisharuDeep</h2>
-            <p className={styles.chatSubtitle}>
-              {scopeKind === "general"
-                ? `Agente jurídico cognitivo de BúhoLex · Conversación general${
-                    selectedConversation ? ` · Turno #${selectedConversation.lastTurnSequence}` : ""
-                  }`
-                : `Agente jurídico cognitivo de BúhoLex · ${
-                    selectedProject ? `Proyecto: ${selectedProject.name}` : "Seleccione o cree un proyecto"
-                  }${selectedConversation ? ` · Turno #${selectedConversation.lastTurnSequence}` : ""}`}
-            </p>
+            <div className={styles.headerTitleRow}>
+              <h2 className={styles.chatTitle}>MisharuDeep</h2>
+              <span className={styles.headerSalaLabel}>Sala de Deliberación</span>
+              <span className={styles.scopeBadge}>
+                {scopeKind === "general" ? "Ámbito general" : "Expediente"}
+              </span>
+            </div>
+
+            <div className={styles.chatSubtitle}>
+              {scopeKind === "general" ? (
+                <span>
+                  Agente jurídico cognitivo de BúhoLex · Conversación general
+                  {selectedConversation ? ` · Turno #${selectedConversation.lastTurnSequence}` : ""}
+                </span>
+              ) : isProjectsLoading ? (
+                <span className={styles.loadingProjectNotice}>
+                  Agente jurídico cognitivo de BúhoLex · Cargando proyecto...
+                </span>
+              ) : selectedProject ? (
+                <div className={styles.projectContextWrapper}>
+                  <span
+                    className={styles.projectNameText}
+                    tabIndex={0}
+                    aria-label={`Proyecto completo: ${selectedProject.name}`}
+                    title={selectedProject.name}
+                  >
+                    {`Agente jurídico cognitivo de BúhoLex · Proyecto: ${selectedProject.name}`}
+                  </span>
+                  <span className={styles.headerSeparator} aria-hidden="true">·</span>
+                  <Link
+                    href={`/app/proyectos/${selectedProject.id}`}
+                    className={`${styles.returnLink} ${isProcessing ? styles.returnLinkProcessing : ""}`}
+                    onClick={handleReturnToDossier}
+                    aria-label={
+                      isProcessing
+                        ? `Ver expediente ${selectedProject.name} (navegación en esta pestaña pausada durante consulta; disponible en nueva pestaña)`
+                        : `Regresar al expediente ${selectedProject.name}`
+                    }
+                    title={
+                      isProcessing
+                        ? "Navegación directa en esta pestaña pausada durante procesamiento. Puede abrir el expediente en una nueva pestaña (Ctrl+clic o clic central)."
+                        : `Regresar al Expediente Vivo: ${selectedProject.name}`
+                    }
+                  >
+                    <span aria-hidden="true">← </span>Ver expediente
+                  </Link>
+                  {selectedConversation && (
+                    <>
+                      <span className={styles.headerSeparator} aria-hidden="true">·</span>
+                      <span className={styles.headerTurnText}>Turno #{selectedConversation.lastTurnSequence}</span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <span className={styles.unresolvedProjectNotice}>
+                  Agente jurídico cognitivo de BúhoLex · {selectedProjectId ? "Proyecto no encontrado o no disponible" : "Seleccione o cree un proyecto"}
+                </span>
+              )}
+            </div>
           </div>
           <div className={styles.headerRight}>
             {selectedConversation && (

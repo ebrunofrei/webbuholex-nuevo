@@ -188,6 +188,112 @@
   color: var(--md-text-secondary, #415a77);
 }
 
+.headerTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.headerSalaLabel {
+  font-size: 0.825rem;
+  font-weight: 600;
+  color: var(--md-text-secondary, #415a77);
+  padding-left: 0.5rem;
+  border-left: 2px solid var(--md-border, #d0dbe5);
+}
+
+.scopeBadge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background-color: var(--md-surface-subtle, #eef3f6);
+  color: var(--md-action-primary, #1b4965);
+  border: 1px solid var(--md-border, #d0dbe5);
+}
+
+.loadingProjectNotice {
+  color: var(--md-text-secondary, #415a77);
+  font-style: italic;
+}
+
+.projectContextWrapper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.projectNameText {
+  display: inline-block;
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-weight: 500;
+  color: var(--md-text-primary, #0d1b2a);
+}
+
+.projectNameText:focus-visible {
+  outline: 2px solid var(--md-border-focus, #2a6f97);
+  outline-offset: 2px;
+  max-width: none;
+  white-space: normal;
+  word-break: break-word;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  display: block;
+}
+
+.headerSeparator {
+  color: var(--md-text-secondary, #415a77);
+  opacity: 0.6;
+  user-select: none;
+}
+
+.returnLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--md-action-primary, #1b4965);
+  text-decoration: underline;
+  padding: 0.15rem 0.35rem;
+  border-radius: 4px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.returnLink:hover:not(.returnLinkProcessing) {
+  color: var(--md-action-primary-hover, #133950);
+  background-color: var(--md-surface-subtle, #eef3f6);
+}
+
+.returnLink:focus-visible {
+  outline: 2px solid var(--md-border-focus, #2a6f97);
+  outline-offset: 2px;
+}
+
+.returnLinkProcessing {
+  opacity: 0.75;
+  cursor: default;
+}
+
+.headerTurnText {
+  font-size: 0.8rem;
+  color: var(--md-text-secondary, #415a77);
+}
+
+.unresolvedProjectNotice {
+  color: var(--md-text-secondary, #415a77);
+}
+
 .headerRight {
   display: flex;
   align-items: center;
@@ -624,6 +730,16 @@
   }
   .messageRow {
     max-width: 100%;
+  }
+  .projectNameText {
+    white-space: normal;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    max-width: 100%;
+    line-height: 1.35;
   }
 }
 
