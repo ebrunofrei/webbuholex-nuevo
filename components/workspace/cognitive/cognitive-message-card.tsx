@@ -1,5 +1,6 @@
 import type { WorkspaceAssistantResponseContentDto } from "@/lib/workspace/hermes-client-types";
-import { SafeRichText, isSafeUrl } from "./safe-rich-text";
+import { MisharuRenderer } from "./misharu-renderer";
+import { isSafeUrl } from "./safe-url";
 import styles from "./cognitive-message.module.css";
 
 /**
@@ -110,9 +111,9 @@ export function CognitiveMessageCard({
         </div>
       )}
 
-      {/* 3. Main Legal Orientation Text (Safe Rich Text) */}
+      {/* 3. Main Legal Orientation Text (Misharu Faithful GFM AST Renderer) */}
       <div className={styles.assistantBubbleContent}>
-        <SafeRichText text={assistantText} />
+        <MisharuRenderer text={assistantText} />
       </div>
 
       {/* 4. Citations Box with Neutral Provenance Notice & Reconciliation Status */}

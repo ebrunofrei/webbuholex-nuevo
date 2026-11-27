@@ -99,6 +99,130 @@
   color: var(--md-action-primary-hover, #133950);
 }
 
+/* GFM Tables (MisharuRenderer - Carril R) */
+.tableWrapper {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.85rem 0;
+  border: 1px solid var(--md-border, #d0dbe5);
+  border-radius: 6px;
+  background-color: var(--md-surface, #ffffff);
+  -webkit-overflow-scrolling: touch;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--md-text-primary, #0d1b2a);
+  text-align: left;
+}
+
+.tableHeader {
+  background-color: var(--md-surface-subtle, #eef3f6);
+  border-bottom: 2px solid var(--md-border, #d0dbe5);
+}
+
+.tableHeaderCell {
+  padding: 0.65rem 0.9rem;
+  font-weight: 700;
+  color: var(--md-text-primary, #0d1b2a);
+  white-space: nowrap;
+  border-right: 1px solid var(--md-border, #d0dbe5);
+}
+
+.tableHeaderCell:last-child {
+  border-right: none;
+}
+
+.tableRow {
+  border-bottom: 1px solid var(--md-border, #d0dbe5);
+  transition: background-color 0.15s ease;
+}
+
+.tableRow:last-child {
+  border-bottom: none;
+}
+
+.tableRow:hover {
+  background-color: var(--md-surface-subtle, #f5f8fa);
+}
+
+.tableCell {
+  padding: 0.6rem 0.9rem;
+  color: var(--md-text-primary, #0d1b2a);
+  border-right: 1px solid var(--md-border, #d0dbe5);
+  vertical-align: top;
+}
+
+.tableCell:last-child {
+  border-right: none;
+}
+
+/* Fenced Code Blocks */
+.codeBlockWrapper {
+  width: 100%;
+  margin: 0.75rem 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--md-border, #d0dbe5);
+  background-color: var(--md-surface-subtle, #eef3f6);
+}
+
+.codeBlockPre {
+  margin: 0;
+  padding: 0.85rem 1.1rem;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--md-text-primary, #0d1b2a);
+  -webkit-overflow-scrolling: touch;
+}
+
+.codeBlockCode {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border: none;
+  white-space: pre;
+}
+
+/* GFM Task Lists */
+.taskCheckbox {
+  margin: 0 0.45rem 0 0;
+  vertical-align: middle;
+  accent-color: var(--md-action-primary, #1b4965);
+}
+
+/* Horizontal Rule */
+.horizontalRule {
+  border: none;
+  border-top: 1px solid var(--md-border, #d0dbe5);
+  margin: 1.1rem 0;
+}
+
+/* Unsafe Link Neutralized Text */
+.unsafeLinkText {
+  color: var(--md-text-secondary, #415a77);
+  font-style: italic;
+  word-break: break-all;
+}
+
+/* Inert Image Placeholder */
+.inertImage {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  background-color: var(--md-surface-subtle, #eef3f6);
+  color: var(--md-text-secondary, #415a77);
+  border: 1px dashed var(--md-border, #d0dbe5);
+}
+
 /* Cognitive Message Card */
 .cognitiveCard {
   display: flex;
@@ -579,6 +703,61 @@
   color: #cbd8e2;
 }
 
+:global([data-theme="dark"]) .tableWrapper {
+  background-color: var(--md-surface, #131f2e);
+  border-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .table {
+  color: var(--md-text-primary, #f0f4f8);
+}
+
+:global([data-theme="dark"]) .tableHeader {
+  background-color: var(--md-surface-subtle, #1e2d3d);
+  border-bottom-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .tableHeaderCell {
+  color: var(--md-text-primary, #f0f4f8);
+  border-right-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .tableRow {
+  border-bottom-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .tableRow:hover {
+  background-color: var(--md-surface-subtle, #1e2d3d);
+}
+
+:global([data-theme="dark"]) .tableCell {
+  color: var(--md-text-primary, #f0f4f8);
+  border-right-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .codeBlockWrapper {
+  background-color: var(--md-surface-subtle, #131f2e);
+  border-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .codeBlockPre {
+  color: var(--md-text-primary, #f0f4f8);
+}
+
+:global([data-theme="dark"]) .horizontalRule {
+  border-top-color: var(--md-border, #2e4057);
+}
+
+:global([data-theme="dark"]) .unsafeLinkText {
+  color: #a0aec0;
+}
+
+:global([data-theme="dark"]) .inertImage {
+  background-color: var(--md-surface-subtle, #1e2d3d);
+  color: #a0aec0;
+  border-color: var(--md-border, #2e4057);
+}
+
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme="light"])) .simulationBanner {
     background-color: rgba(234, 179, 8, 0.15);
@@ -687,5 +866,60 @@
     background-color: var(--md-surface-subtle, #1c3249);
     border-color: var(--md-border, #26415e);
     color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .tableWrapper {
+    background-color: var(--md-surface, #131f2e);
+    border-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .table {
+    color: var(--md-text-primary, #f0f4f8);
+  }
+
+  :global(:root:not([data-theme="light"])) .tableHeader {
+    background-color: var(--md-surface-subtle, #1e2d3d);
+    border-bottom-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .tableHeaderCell {
+    color: var(--md-text-primary, #f0f4f8);
+    border-right-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .tableRow {
+    border-bottom-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .tableRow:hover {
+    background-color: var(--md-surface-subtle, #1e2d3d);
+  }
+
+  :global(:root:not([data-theme="light"])) .tableCell {
+    color: var(--md-text-primary, #f0f4f8);
+    border-right-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .codeBlockWrapper {
+    background-color: var(--md-surface-subtle, #131f2e);
+    border-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .codeBlockPre {
+    color: var(--md-text-primary, #f0f4f8);
+  }
+
+  :global(:root:not([data-theme="light"])) .horizontalRule {
+    border-top-color: var(--md-border, #2e4057);
+  }
+
+  :global(:root:not([data-theme="light"])) .unsafeLinkText {
+    color: #a0aec0;
+  }
+
+  :global(:root:not([data-theme="light"])) .inertImage {
+    background-color: var(--md-surface-subtle, #1e2d3d);
+    color: #a0aec0;
+    border-color: var(--md-border, #2e4057);
   }
 }

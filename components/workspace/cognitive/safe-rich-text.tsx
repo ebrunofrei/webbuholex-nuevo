@@ -1,41 +1,7 @@
 import React from "react";
 import styles from "./cognitive-message.module.css";
-
-/**
- * Validates that a URL is safe for rendering as a clickable link.
- * Strictly permits only 'http:' and 'https:' protocols.
- * Disallows whitespace, ASCII control characters, protocol-relative '//', and unsafe protocols.
- */
-export function isSafeUrl(rawUrl: string | undefined | null): boolean {
-  if (!rawUrl || typeof rawUrl !== "string") {
-    return false;
-  }
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-
-  // Reject strings with whitespace or ASCII control characters (0-32, 127) without regex
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (code <= 32 || code === 127) {
-      return false;
-    }
-  }
-
-  // Reject protocol-relative URLs
-  if (trimmed.startsWith("//")) {
-    return false;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    const protocol = parsed.protocol.toLowerCase();
-    return protocol === "http:" || protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+export { isSafeUrl, MAX_SAFE_URL_LENGTH } from "./safe-url";
+import { isSafeUrl } from "./safe-url";
 
 export interface HeadingBlock {
   readonly type: "heading";
@@ -297,85 +263,12 @@ export interface SafeRichTextProps {
   readonly text: string;
 }
 
+import { MisharuRenderer } from "./misharu-renderer";
+
 /**
- * Safe, bounded rich text renderer for MisharuDeep assistant orientation text.
- * Strictly interprets basic markdown constructs without dangerouslySetInnerHTML,
- * raw HTML, or unsafe URL schemes.
+ * Safe, bounded rich text renderer for Misharu assistant orientation text.
+ * Backwards-compatible wrapper delegating to MisharuRenderer AST CommonMark/GFM engine.
  */
 export function SafeRichText({ text }: SafeRichTextProps) {
-  if (!text || text.trim().length === 0) {
-    return null;
-  }
-
-  const blocks = parseBlocks(text);
-
-  return (
-    <div className={styles.richTextContainer}>
-      {blocks.map((block, index) => {
-        const key = `block-${index}`;
-        switch (block.type) {
-          case "heading": {
-            if (block.level === 1) {
-              return (
-                <h3 key={key} className={styles.heading3}>
-                  {parseInline(block.content, `${key}-h3`)}
-                </h3>
-              );
-            }
-            if (block.level === 2) {
-              return (
-                <h4 key={key} className={styles.heading4}>
-                  {parseInline(block.content, `${key}-h4`)}
-                </h4>
-              );
-            }
-            if (block.level === 3) {
-              return (
-                <h5 key={key} className={styles.heading5}>
-                  {parseInline(block.content, `${key}-h5`)}
-                </h5>
-              );
-            }
-            return (
-              <h6 key={key} className={styles.heading6}>
-                {parseInline(block.content, `${key}-h6`)}
-              </h6>
-            );
-          }
-          case "blockquote":
-            return (
-              <blockquote key={key} className={styles.blockquote}>
-                {parseInline(block.content, `${key}-bq`)}
-              </blockquote>
-            );
-          case "unordered-list":
-            return (
-              <ul key={key} className={styles.unorderedList}>
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-item-${itemIdx}`} className={styles.listItem}>
-                    {parseInline(item, `${key}-item-${itemIdx}`)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case "ordered-list":
-            return (
-              <ol key={key} className={styles.orderedList}>
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-item-${itemIdx}`} className={styles.listItem}>
-                    {parseInline(item, `${key}-item-${itemIdx}`)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case "paragraph":
-            return (
-              <p key={key} className={styles.paragraph}>
-                {parseInline(block.content, `${key}-p`)}
-              </p>
-            );
-        }
-      })}
-    </div>
-  );
+  return <MisharuRenderer text={text} />;
 }
