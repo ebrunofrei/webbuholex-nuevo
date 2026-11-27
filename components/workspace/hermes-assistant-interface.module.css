@@ -557,6 +557,166 @@
   color: #a7f3d0;
 }
 
+/* F2-UX-I3-DARK-CONTRAST-C1: Jerarquía de alto contraste y dorado institucional en modo oscuro */
+:global([data-theme="dark"]) .returnLink {
+  color: var(--md-link-primary, #ffffff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+:global([data-theme="dark"]) .returnLink:hover:not(.returnLinkProcessing) {
+  color: var(--md-link-primary-hover, #ffffff);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+:global([data-theme="dark"]) .returnLinkProcessing {
+  color: var(--md-text-secondary, #8da4bc);
+  opacity: 1;
+}
+
+:global([data-theme="dark"]) .scopeBadge {
+  color: var(--md-accent-gold-text);
+  background-color: var(--md-accent-gold-subtle);
+  border-color: var(--md-accent-gold-border);
+}
+
+:global([data-theme="dark"]) .statusPill {
+  color: var(--md-accent-gold-text);
+  background-color: var(--md-accent-gold-subtle);
+  border-color: var(--md-accent-gold-border);
+}
+
+:global([data-theme="dark"]) .chatSubtitle {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .headerSalaLabel {
+  color: #cbd8e2;
+  border-left-color: rgba(255, 255, 255, 0.2);
+}
+
+:global([data-theme="dark"]) .headerTurnText {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .headerSeparator {
+  color: #cbd8e2;
+  opacity: 0.85;
+}
+
+:global([data-theme="dark"]) .loadingProjectNotice,
+:global([data-theme="dark"]) .unresolvedProjectNotice {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .turnBadge {
+  color: var(--md-accent-gold-text);
+}
+
+:global([data-theme="dark"]) .citationLink {
+  color: var(--md-link-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .citationLink:hover {
+  color: var(--md-link-primary-hover, #ffffff);
+}
+
+:global([data-theme="dark"]) .citationExcerpt {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface, #ffffff);
+  border-left-color: var(--md-accent-gold);
+}
+
+:global([data-theme="dark"]) .citationsHeader h4 {
+  color: var(--md-text-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .processingRow {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface-subtle, #1c3249);
+  border-color: var(--md-border, #26415e);
+}
+
+:global([data-theme="dark"]) .pulseDot {
+  background-color: var(--md-accent-gold);
+}
+
+:global([data-theme="dark"]) .headerArchiveButton {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface-subtle, #1c3249);
+  border-color: var(--md-border, #26415e);
+}
+
+:global([data-theme="dark"]) .headerArchiveButton:hover:not(:disabled) {
+  color: #fca5a5;
+  background-color: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+:global([data-theme="dark"]) .scopeTab {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .scopeTab:hover:not(.activeScopeTab) {
+  color: var(--md-text-primary, #ffffff);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+:global([data-theme="dark"]) .activeScopeTab {
+  background-color: var(--md-surface, #ffffff);
+  color: var(--md-text-primary, #ffffff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+:global([data-theme="dark"]) .smallButton {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface-subtle, #1c3249);
+  border-color: var(--md-border, #26415e);
+}
+
+:global([data-theme="dark"]) .smallButton:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  border-color: var(--md-border-focus, #2a6f97);
+}
+
+:global([data-theme="dark"]) .loadEarlierButton {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface, #ffffff);
+  border-color: var(--md-border, #26415e);
+}
+
+:global([data-theme="dark"]) .loadEarlierButton:hover:not(:disabled) {
+  background-color: var(--md-surface-subtle, #1c3249);
+  color: #ffffff;
+  border-color: var(--md-border-focus, #2a6f97);
+}
+
+:global([data-theme="dark"]) .emptyConversationPrompt p {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .sectionHeader h3 {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .conversationItem:not(.activeConversation) .conversationMeta {
+  color: #cbd8e2;
+  opacity: 1;
+}
+
+:global([data-theme="dark"]) .charCount {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .messageMeta {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .textarea::placeholder {
+  color: #8da4bc;
+}
+
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme="light"])) .alertWarning {
     background-color: rgba(245, 158, 11, 0.15);
@@ -572,6 +732,165 @@
     background-color: rgba(16, 185, 129, 0.15);
     border-color: rgba(16, 185, 129, 0.35);
     color: #a7f3d0;
+  }
+
+  :global(:root:not([data-theme="light"])) .returnLink {
+    color: var(--md-link-primary, #ffffff);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  :global(:root:not([data-theme="light"])) .returnLink:hover:not(.returnLinkProcessing) {
+    color: var(--md-link-primary-hover, #ffffff);
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  :global(:root:not([data-theme="light"])) .returnLinkProcessing {
+    color: var(--md-text-secondary, #8da4bc);
+    opacity: 1;
+  }
+
+  :global(:root:not([data-theme="light"])) .scopeBadge {
+    color: var(--md-accent-gold-text);
+    background-color: var(--md-accent-gold-subtle);
+    border-color: var(--md-accent-gold-border);
+  }
+
+  :global(:root:not([data-theme="light"])) .statusPill {
+    color: var(--md-accent-gold-text);
+    background-color: var(--md-accent-gold-subtle);
+    border-color: var(--md-accent-gold-border);
+  }
+
+  :global(:root:not([data-theme="light"])) .chatSubtitle {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .headerSalaLabel {
+    color: #cbd8e2;
+    border-left-color: rgba(255, 255, 255, 0.2);
+  }
+
+  :global(:root:not([data-theme="light"])) .headerTurnText {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .headerSeparator {
+    color: #cbd8e2;
+    opacity: 0.85;
+  }
+
+  :global(:root:not([data-theme="light"])) .loadingProjectNotice,
+  :global(:root:not([data-theme="light"])) .unresolvedProjectNotice {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .turnBadge {
+    color: var(--md-accent-gold-text);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationLink {
+    color: var(--md-link-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationLink:hover {
+    color: var(--md-link-primary-hover, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationExcerpt {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface, #ffffff);
+    border-left-color: var(--md-accent-gold);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationsHeader h4 {
+    color: var(--md-text-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .processingRow {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface-subtle, #1c3249);
+    border-color: var(--md-border, #26415e);
+  }
+
+  :global(:root:not([data-theme="light"])) .pulseDot {
+    background-color: var(--md-accent-gold);
+  }
+
+  :global(:root:not([data-theme="light"])) .headerArchiveButton {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface-subtle, #1c3249);
+    border-color: var(--md-border, #26415e);
+  }
+
+  :global(:root:not([data-theme="light"])) .headerArchiveButton:hover:not(:disabled) {
+    color: #fca5a5;
+    background-color: rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  :global(:root:not([data-theme="light"])) .scopeTab {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .scopeTab:hover:not(.activeScopeTab) {
+    color: var(--md-text-primary, #ffffff);
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  :global(:root:not([data-theme="light"])) .activeScopeTab {
+    background-color: var(--md-surface, #ffffff);
+    color: var(--md-text-primary, #ffffff);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+
+  :global(:root:not([data-theme="light"])) .smallButton {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface-subtle, #1c3249);
+    border-color: var(--md-border, #26415e);
+  }
+
+  :global(:root:not([data-theme="light"])) .smallButton:hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    border-color: var(--md-border-focus, #2a6f97);
+  }
+
+  :global(:root:not([data-theme="light"])) .loadEarlierButton {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface, #ffffff);
+    border-color: var(--md-border, #26415e);
+  }
+
+  :global(:root:not([data-theme="light"])) .loadEarlierButton:hover:not(:disabled) {
+    background-color: var(--md-surface-subtle, #1c3249);
+    color: #ffffff;
+    border-color: var(--md-border-focus, #2a6f97);
+  }
+
+  :global(:root:not([data-theme="light"])) .emptyConversationPrompt p {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .sectionHeader h3 {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .conversationItem:not(.activeConversation) .conversationMeta {
+    color: #cbd8e2;
+    opacity: 1;
+  }
+
+  :global(:root:not([data-theme="light"])) .charCount {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .messageMeta {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .textarea::placeholder {
+    color: #8da4bc;
   }
 }
 

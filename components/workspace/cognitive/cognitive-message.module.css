@@ -497,6 +497,88 @@
   color: var(--md-text-secondary, #8da4bc);
 }
 
+/* F2-UX-I3-DARK-CONTRAST-C1: Enlaces, citas y sugerencias en modo oscuro */
+:global([data-theme="dark"]) .safeLink {
+  color: var(--md-link-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .safeLink:hover {
+  color: var(--md-link-primary-hover, #ffffff);
+}
+
+:global([data-theme="dark"]) .citationsTitle {
+  color: var(--md-text-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .citationExcerpt {
+  color: var(--md-text-primary, #ffffff);
+  background-color: var(--md-surface, #ffffff);
+  border-left-color: var(--md-accent-gold);
+}
+
+:global([data-theme="dark"]) .citationLink,
+:global([data-theme="dark"]) .canonicalRecordLink {
+  color: var(--md-link-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .citationLink:hover,
+:global([data-theme="dark"]) .canonicalRecordLink:hover {
+  color: var(--md-link-primary-hover, #ffffff);
+}
+
+:global([data-theme="dark"]) .startersTitle {
+  color: var(--md-text-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .startersSubtitle {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .starterButton {
+  background-color: var(--md-surface-subtle, #1c3249);
+  border-color: var(--md-border, #26415e);
+  color: var(--md-text-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .starterButton:hover:not(:disabled) {
+  background-color: #26415e;
+  border-color: var(--md-border-focus, #2a6f97);
+}
+
+:global([data-theme="dark"]) .starterItemTitle {
+  color: var(--md-text-primary, #ffffff);
+}
+
+:global([data-theme="dark"]) .starterItemDescription {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .citationDetails,
+:global([data-theme="dark"]) .citationProvenanceNotice,
+:global([data-theme="dark"]) .reconciliationDisclaimer,
+:global([data-theme="dark"]) .metadataFooter,
+:global([data-theme="dark"]) .modelTag,
+:global([data-theme="dark"]) .usageTag {
+  color: #cbd8e2;
+}
+
+:global([data-theme="dark"]) .provenanceDetails {
+  color: #cbd8e2;
+  background-color: var(--md-surface, #ffffff);
+  border-color: var(--md-border, #26415e);
+}
+
+:global([data-theme="dark"]) .blockquote {
+  color: #cbd8e2;
+  background-color: var(--md-surface-subtle, #1c3249);
+}
+
+:global([data-theme="dark"]) .roleBadge {
+  background-color: var(--md-surface-subtle, #1c3249);
+  border-color: var(--md-border, #26415e);
+  color: #cbd8e2;
+}
+
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme="light"])) .simulationBanner {
     background-color: rgba(234, 179, 8, 0.15);
@@ -524,5 +606,86 @@
     background-color: var(--md-surface-subtle, #1c3249);
     border-color: var(--md-border, #26415e);
     color: var(--md-text-secondary, #8da4bc);
+  }
+
+  :global(:root:not([data-theme="light"])) .safeLink {
+    color: var(--md-link-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .safeLink:hover {
+    color: var(--md-link-primary-hover, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationsTitle {
+    color: var(--md-text-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationExcerpt {
+    color: var(--md-text-primary, #ffffff);
+    background-color: var(--md-surface, #ffffff);
+    border-left-color: var(--md-accent-gold);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationLink,
+  :global(:root:not([data-theme="light"])) .canonicalRecordLink {
+    color: var(--md-link-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .citationLink:hover,
+  :global(:root:not([data-theme="light"])) .canonicalRecordLink:hover {
+    color: var(--md-link-primary-hover, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .startersTitle {
+    color: var(--md-text-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .startersSubtitle {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .starterButton {
+    background-color: var(--md-surface-subtle, #1c3249);
+    border-color: var(--md-border, #26415e);
+    color: var(--md-text-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .starterButton:hover:not(:disabled) {
+    background-color: #26415e;
+    border-color: var(--md-border-focus, #2a6f97);
+  }
+
+  :global(:root:not([data-theme="light"])) .starterItemTitle {
+    color: var(--md-text-primary, #ffffff);
+  }
+
+  :global(:root:not([data-theme="light"])) .starterItemDescription {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .citationDetails,
+  :global(:root:not([data-theme="light"])) .citationProvenanceNotice,
+  :global(:root:not([data-theme="light"])) .reconciliationDisclaimer,
+  :global(:root:not([data-theme="light"])) .metadataFooter,
+  :global(:root:not([data-theme="light"])) .modelTag,
+  :global(:root:not([data-theme="light"])) .usageTag {
+    color: #cbd8e2;
+  }
+
+  :global(:root:not([data-theme="light"])) .provenanceDetails {
+    color: #cbd8e2;
+    background-color: var(--md-surface, #ffffff);
+    border-color: var(--md-border, #26415e);
+  }
+
+  :global(:root:not([data-theme="light"])) .blockquote {
+    color: #cbd8e2;
+    background-color: var(--md-surface-subtle, #1c3249);
+  }
+
+  :global(:root:not([data-theme="light"])) .roleBadge {
+    background-color: var(--md-surface-subtle, #1c3249);
+    border-color: var(--md-border, #26415e);
+    color: #cbd8e2;
   }
 }
