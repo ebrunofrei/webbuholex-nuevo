@@ -1,6 +1,6 @@
 # Security Boundaries
 
-Este documento define las fronteras de seguridad, autenticación, autorización, aislamiento de datos, protección SEO de rutas privadas y controles cognitivos vigentes en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (cierre de PKG2-P2).
+Este documento define las fronteras de seguridad, autenticación, autorización, aislamiento de datos, protección SEO de rutas privadas, controles cognitivos y seguridad de presentación Markdown vigentes en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff` — evolución hacia EVII-04).
 
 ---
 
@@ -80,10 +80,13 @@ El sistema opera mediante delegación estricta de privilegios con `SET LOCAL ROL
 
 ## 5. Matriz de Controles de Seguridad en el Runtime Actual
 
-| Vector / Superficie | Estado al `HEAD 3aa6842` | Descripción y Evidencia en Código |
+| Vector / Superficie | Estado al `HEAD b905eff` | Descripción y Evidencia en Código |
 | :--- | :--- | :--- |
 | **SQL Injection** | `CURRENT_CONTROL` | Consultas parametrizadas con Drizzle ORM y transacciones con roles dedicados (`SET LOCAL ROLE ...`) fail-closed en `database/roles.ts`. |
 | **XSS** | `CURRENT_CONTROL` | Escape nativo de React; JSON-LD seguro en `app/layout.tsx`; recibo HTML de reclamaciones con escape estricto. |
+| **Markdown Injection / HTML no autorizado** | `CURRENT_CONTROL` | `MisharuRenderer` no habilita plugins de raw HTML; toda etiqueta se procesa como texto plano y es escapada por React en el AST. |
+| **URL Spoofing / Esquemas Inseguros en Markdown** | `CURRENT_CONTROL` | Módulo `safe-url.ts`: rechazo de longitud > 2048, espacios internos, controles ASCII, URLs relativas y esquemas ajenos a `http:` y `https:`. |
+| **Carga de Imágenes Remotas No Autorizadas** | `CURRENT_CONTROL` | Interceptación de nodos `img` en `MisharuRenderer`: reemplazo por marcador textual accesible (`span.inertImage`) sin peticiones HTTP desde la interfaz del usuario; evita llamadas no autorizadas desde el cliente (no constituye protección perimetral general contra SSRF en backend). |
 | **Open Redirect (`returnTo`)** | `CURRENT_CONTROL` | `sanitizeSafeReturnTo` valida estrictamente contra lista blanca de prefijos `/app`, `/admin` y `/jurisprudencia/<slug>?intent=analyze`, fallando cerrado a `/app`. |
 | **Aislamiento Multi-Tenant / Cross-Subject** | `CURRENT_CONTROL` | Identidad canónica en `hermes_control.subject_identities`; claves foráneas compuestas `(id, subject_id)` en `workspace_private` que rechazan físicamente enlaces inter-sujeto. |
 | **Cifrado de Mensajes en Reposo** | `CURRENT_CONTROL` | AES-256-GCM obligatorio en `workspace_private.messages`. Cero texto plano de conversaciones en base de datos. |

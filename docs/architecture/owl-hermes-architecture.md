@@ -1,39 +1,41 @@
 # Owl, Hermes & Espacio Virtual Inteligente Architecture
 
-Este documento establece el estado arquitectónico real en código al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (`C:\Projects\Buholex-rev\WebBuholex`, rama `main`), incorporando el paquete commiteado `PKG2-P2` (Repositorio tipado de dispensas comerciales), la identidad de producto del agente **MisharuDeep** y el motor transaccional interno **Hermes**.
+Este documento establece el estado arquitectónico real en código al `HEAD b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff`, `C:\Projects\Buholex-rev\WebBuholex`, rama `main`), incorporando el paquete commiteado `PKG2-P2` (Repositorio tipado de dispensas comerciales), la identidad de producto del agente **MisharuDeep**, la consolidación de la **Sala de Deliberación** (`31c174d` — `F2-UX-I3-I3`), el **Renderizador Markdown GFM Fiel de Misharu** (`b905eff` — `F2-UX-I3-A3-R1`) y el motor transaccional interno **Hermes**.
 
 ---
 
 ## 1. Identidades, Roles y Sistema Operativo Cognitivo
 
-- **MisharuDeep**: Es la **identidad visible de producto** del agente jurídico cognitivo de BúhoLex (`/app/asistente/`). Procesa consultas legales, contexto de expedientes, proyectos y citas normativas.
-- **Hermes**: Es el **motor interno de razonamiento, control transaccional, contabilidad de cuotas y liquidación administrativa** (`lib/hermes/`, `hermes_control`). Hermes es el sustrato de infraestructura y gobernanza, nunca la identidad pública del asistente.
+- **MisharuDeep**: Es el **agente jurídico cognitivo de BúhoLex**, identidad funcional y comercial visible al usuario dentro del Espacio Virtual Inteligente (`/app/asistente/`). Procesa consultas legales, contexto de expedientes, proyectos y citas normativas con plena autonomía argumentativa.
+- **Sala de Deliberación**: Es la experiencia integral de trabajo en `/app/asistente`, estructurada a ancho completo con compositor de 860px, autoexpansión vertical, panel contextual bajo demanda (`aria-modal="true"`), protección de borradores y renderizado tipográfico CommonMark/GFM fiel.
+- **Hermes (Denominación técnica heredada)**: Corresponde a la denominación técnica de componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`). Se conserva por compatibilidad técnica y será objeto de refactorización progresiva cuando corresponda intervenir dichos componentes en la preparación para producción; su presencia en el código representa compatibilidad técnica, no una segunda identidad de agente jurídico cognitivo ni un motor cognitivo independiente y permanente de MisharuDeep.
 - **Espacio Virtual Inteligente (EVII, `/app`)**: Área de trabajo autenticada del cliente.
 - **LitisBot**: Plataforma LegalTech externa e independiente (ADR-032).
 - **Owl**: Módulo de admisión estructural previa (`POST /api/owl/admission`).
 
 ---
 
-## 2. Clasificación Estricta de Capacidades al `HEAD 3aa6842`
+## 2. Clasificación Estricta de Capacidades al `HEAD b905eff`
 
-| Capacidad / Componente | Estado en `WebBuholex` (`3aa6842`) | Realidad en el Código Actual |
+| Capacidad / Componente | Estado en `WebBuholex` (`b905eff`) | Realidad en el Código Actual |
 | :--- | :--- | :--- |
 | **Owl Admission (`POST /api/owl/admission`)** | `LAB-VERIFIED (SIMULADO)` | Flujo estructural `OwlAnalysisEntry -> POST /api/owl/admission -> simulateOwlOrchestration`; admisión Zod sin persistencia ni LLM real. |
-| **Hermes — Interpretación Jurisprudencial (`POST /api/jurisprudence/interpret`)** | `LAB-VERIFIED` / `COMMITTED` | Runtime real (`HERMES-PROD-A2` a `A3.1`): OpenAI (`gpt-6.1-sol`), grounding verbatim exacto, `A1.13B` reference binding y panel en `/jurisprudencia/[slug]`. |
-| **Capa de Control Hermes (`hermes_control` en PostgreSQL)** | `LAB-VERIFIED` / `COMMITTED` | Migraciones `0041`–`0043`: `subject_identities`, `subject_entitlements`, `subject_quota_usage`, `analysis_operations`, leases y cron de reconciliación. |
-| **Fundación de Workspace Privado (`workspace_private`)** | `LAB-VERIFIED` / `COMMITTED` | Migraciones `0045`–`0054`: tablas `projects`, `conversations` y `messages`. Aislamiento estricto por `subject_id` y claves foráneas compuestas anti-suplantación. |
-| **Cifrado de Mensajes en Reposo** | `LAB-VERIFIED` / `COMMITTED` | Cifrado autenticado AES-256-GCM (`lib/security/workspace-message-encryption.ts`). Prohibición estricta de texto plano en base de datos. |
-| **Pipeline Conversacional TX1/TX2/TX3** | `LAB-VERIFIED` / `COMMITTED` | Orquestación end-to-end (`PostgresWorkspaceConversationOrchestrator`): TX1 reserva cuota, TX2 despacho CAS at-most-once, TX3 finalización con cifrado y compromiso. Replay fiel sin re-invocación a LLM. |
-| **Interfaz Conversacional MisharuDeep (`/app/asistente`)** | `LAB-VERIFIED` / `COMMITTED` | Componente `HermesAssistantInterface`: navegación por proyectos/conversaciones, alternancia de contexto (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, y mensajes descifrados en cliente. |
-| **Gestión de Proyectos (`/app/proyectos`)** | `LAB-VERIFIED` / `COMMITTED` | Componente `HermesProjectsManager`: listado, creación, archivado y enlace de apertura directa hacia MisharuDeep (`/app/asistente?projectId=...`). |
-| **Proveedor Conversacional de Producción/Staging** | `BLOCKED` (Falta Proveedor) | `SimulatedWorkspaceConversationProvider` está estrictamente restringido a entorno local/test. Producción y Staging fallan cerrado (`real_conversational_provider_missing`) hasta implementar un adaptador LLM real para workspace. |
-| **Resoluciones Administrativas Hermes** | `LAB-VERIFIED` / `COMMITTED` | Migración `0056` (`hermes_control.administrative_resolutions`), endpoint `POST /api/admin/hermes/resolutions`, y verificador fail-closed `FailClosedHermesEvidenceVerifier`. |
-| **Dispensas Comerciales Dual-Control (PKG-2)** | `COMMITTED` (P1 y P2) / `LAB-VERIFIED` | Migraciones `0057`–`0058` (`d37531e`) y repositorio tipado `HermesCommercialWaiverRepository` (`3aa6842`). 30 pruebas unitarias pasando; gate físico en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni exposición HTTP. |
+| **Hermes — Interpretación Jurisprudencial (`POST /api/jurisprudence/interpret`)** | `CODE_COMMITTED` / `LAB-VERIFIED` | Runtime real (`HERMES-PROD-A2` a `A3.1`): OpenAI (`gpt-6.1-sol`), grounding verbatim exacto, `A1.13B` reference binding y panel en `/jurisprudencia/[slug]`. |
+| **Capa de Control Hermes (`hermes_control` en PostgreSQL)** | `CODE_COMMITTED` / `LAB-VERIFIED` | Migraciones `0041`–`0043`: `subject_identities`, `subject_entitlements`, `subject_quota_usage`, `analysis_operations`, leases y cron de reconciliación. |
+| **Fundación de Workspace Privado (`workspace_private`)** | `CODE_COMMITTED` / `LAB-VERIFIED` | Migraciones `0045`–`0054`: tablas `projects`, `conversations` y `messages`. Aislamiento estricto por `subject_id` y claves foráneas compuestas anti-suplantación. |
+| **Cifrado de Mensajes en Reposo** | `CODE_COMMITTED` / `LAB-VERIFIED` | Cifrado autenticado AES-256-GCM (`lib/security/workspace-message-encryption.ts`). Prohibición estricta de texto plano en base de datos. |
+| **Pipeline Conversacional TX1/TX2/TX3** | `CODE_COMMITTED` / `LAB-VERIFIED` | Orquestación end-to-end (`PostgresWorkspaceConversationOrchestrator`): TX1 reserva cuota, TX2 despacho CAS at-most-once, TX3 finalización con cifrado y compromiso. Replay fiel sin re-invocación a LLM. |
+| **Sala de Deliberación MisharuDeep (`/app/asistente`)** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | Componente `HermesAssistantInterface`: ancho completo, compositor de 860px, alternancia de contexto (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, panel contextual bajo demanda con `aria-modal="true"`, foco atrapado y backdrop (`31c174d`). Suite de 157 pruebas pasando. |
+| **Renderizador Markdown GFM Fiel de Misharu** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | Componente `MisharuRenderer` (`b905eff`): compilación AST con `react-markdown` y `remark-gfm`, autonomía argumentativa, saneamiento estricto `safe-url.ts` (límite 2048), imágenes inertes accesibles, tablas GFM responsive y 27 pruebas dedicadas pasando ([misharu-markdown-renderer-architecture.md](misharu-markdown-renderer-architecture.md)). |
+| **Gestión de Proyectos (`/app/proyectos`)** | `CODE_COMMITTED` / `LAB-VERIFIED` | Componente `HermesProjectsManager`: listado, creación, archivado y enlace de apertura directa hacia MisharuDeep (`/app/asistente?projectId=...`). |
+| **Proveedor Conversacional de Producción/Staging** | `BLOCKED` (Falta Proveedor) | `SimulatedWorkspaceConversationProvider` está estrictamente restringido a entorno local/test. Producción y Staging fallan cerrado (`real_conversational_provider_missing`) hasta implementar un adaptador LLM real para workspace (EVII-03). |
+| **Resoluciones Administrativas Hermes** | `CODE_COMMITTED` / `LAB-VERIFIED` | Migración `0056` (`hermes_control.administrative_resolutions`), endpoint `POST /api/admin/hermes/resolutions`, y verificador fail-closed `FailClosedHermesEvidenceVerifier`. |
+| **Dispensas Comerciales Dual-Control (PKG-2)** | `CODE_COMMITTED` (P1 y P2) / `LAB-VERIFIED` | Migraciones `0057`–`0058` (`d37531e`) y repositorio tipado `HermesCommercialWaiverRepository` (`3aa6842`). 30 pruebas unitarias pasando; gate físico en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni exposición HTTP. |
 | **Circuito Económico de Billetera / Compra de Créditos** | `PLANNED` | `hermes_control` administra cuotas técnicas. No existe checkout ni pasarela integrada para recarga de saldo por el usuario en `/app`. |
 
 ---
 
-## 3. Arquitectura Implementada de Hermes al `HEAD 3aa6842`
+## 3. Arquitectura Implementada de Hermes al `HEAD b905eff`
 
 ### 3.1 Pipeline de Interpretación Jurisprudencial
 ```text
@@ -74,7 +76,12 @@ Client (/app/asistente -> HermesAssistantInterface)
   -> Respuesta descifrada segura retornada al cliente.
 ```
 
-### 3.3 Principios Inmutables de Gobernanza Cognitiva
+### 3.3 Capa de Presentación: Sala de Deliberación y Renderizador Markdown Fiel
+Una vez descifrado el mensaje en el cliente (`HermesAssistantInterface`), la presentación visual se procesa mediante:
+- **Sala de Deliberación**: Sala a ancho completo con compositor de 860px, encabezado contextual con metadatos del expediente/proyecto y guardia de procesamiento activo (`isProcessing`), panel lateral bajo demanda con aislamiento modal accesible (`aria-modal="true"`), foco atrapado y backdrop, y diálogo accesible de protección de borradores.
+- **Renderizador Markdown Fiel (`MisharuRenderer`)**: Compilación AST con `react-markdown` y `remark-gfm` que garantiza la autonomía discursiva de MisharuDeep sin plantillas rígidas, neutraliza HTML no autorizado, trata imágenes como marcadores inertes accesibles (evitando la carga automática de imágenes remotas no autorizadas desde la interfaz), sanea enlaces con `safe-url.ts` (límite 2048 caracteres, esquemas `http:`/`https:`) y renderiza tablas GFM con envoltorio de desplazamiento horizontal `tableWrapper` ([misharu-markdown-renderer-architecture.md](misharu-markdown-renderer-architecture.md)).
+
+### 3.4 Principios Inmutables de Gobernanza Cognitiva
 - `LLM proposes`
 - `Application verifies`
 - `Domain decides`
@@ -87,7 +94,7 @@ Client (/app/asistente -> HermesAssistantInterface)
 
 El antecedente técnico histórico conocido como **`A0.4B — ConversationState Transaction`** describía los requisitos de un motor conversacional seguro: persistencia multi-turno, `userMessageId` server-side, estado `ConversationState` owner-scoped, hito `CONVERSATION_SAVED`, claim atómico CAS hacia `PROVIDER_STARTED`, `executionToken`, replay de estado guardado sin repetir inferencia, garantía at-most-once, manejo de `outcome_unknown` (409) y cifrado obligatorio en reposo sin texto plano.
 
-Al contrastar estos requisitos históricos con la implementación real del repositorio canónico al `HEAD 3aa6842`, la correspondencia debe diferenciarse rigurosamente entre garantías equivalentes verificadas y capacidades que mantienen trabajo pendiente o divergencias:
+Al contrastar estos requisitos históricos con la implementación real del repositorio canónico al `HEAD b905eff` (evolución continua desde `3aa6842`), la correspondencia debe diferenciarse rigurosamente entre garantías equivalentes verificadas y capacidades que mantienen trabajo pendiente o divergencias:
 
 ### 4.1 Garantías Equivalentes Verificadas en Código y Tests
 1. **Aislamiento por Sujeto y Alcance (Owner-Scoped Conversations)**:

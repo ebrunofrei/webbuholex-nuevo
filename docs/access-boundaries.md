@@ -1,6 +1,6 @@
 # Fronteras de acceso de BúhoLex
 
-Este documento describe las fronteras de acceso entre la superficie pública, el Espacio Virtual Inteligente (`/app`) y el backoffice interno (`/admin`) al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (cierre de PKG2-P2).
+Este documento describe las fronteras de acceso entre la superficie pública, el Espacio Virtual Inteligente (`/app`) y el backoffice interno (`/admin`) al `HEAD b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff` — evolución hacia EVII-04).
 
 ---
 
@@ -16,15 +16,15 @@ Disponible públicamente en Production (`https://www.buholex.com`):
 
 ## 2. Nivel Autenticado de Cliente (`/app` — Espacio Virtual Inteligente)
 
-- **Identidad de Producto y Motor Interno**:
-  - **MisharuDeep**: Agente jurídico cognitivo visible en `/app/asistente/`.
-  - **Hermes**: Motor interno de razonamiento, control transaccional, contabilidad de cuotas y despacho a modelos.
+- **Identidad de Producto y Denominaciones Técnicas**:
+  - **MisharuDeep**: Agente jurídico cognitivo de BúhoLex, identidad funcional y comercial visible al usuario en `/app/asistente/`.
+  - **Hermes (Denominación técnica heredada)**: Denominación de componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`), conservada por compatibilidad técnica y sujeta a refactorización progresiva hacia producción.
   - **LitisBot**: Plataforma LegalTech externa separada (ADR-032).
 - **Autenticación real implementada**:
   - Soporte provider-neutral con **Supabase Auth** (proveedor canónico de evolución) y **Auth0** (compatibilidad), gestionado mediante `getWorkspaceSession()` y `middleware.ts`.
   - Mapeo canónico a identificador inmutable en `hermes_control.subject_identities`.
 - **Rutas Operativas del Workspace**:
-  - `/app/asistente`: Interfaz conversacional activa de **MisharuDeep** (`HermesAssistantInterface`). Manejo de ámbito dual (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, envío atómico y recepción de mensajes cifrados con AES-256-GCM.
+  - `/app/asistente`: **Sala de Deliberación de MisharuDeep** (`HermesAssistantInterface`). Manejo de ámbito dual (`general` vs `project`), sala a ancho completo, compositor ergonómico de 860px, panel contextual bajo demanda con aislamiento modal accesible (`aria-modal="true"`), descarte preventivo y diálogo de protección de borradores, renderizado Markdown CommonMark/GFM fiel (`MisharuRenderer`), envío atómico y recepción de mensajes cifrados con AES-256-GCM.
   - `/app/proyectos`: Gestión privada de proyectos/expedientes (`HermesProjectsManager`) con enlace de apertura en MisharuDeep.
 - **Rutas con `WorkspacePlaceholder`**:
   - `/app` (`Inicio`), `/app/jurisprudencia`, `/app/documentos`, `/app/automatizaciones`, `/app/biblioteca`, `/app/productos`, `/app/servicios`, `/app/cuenta`.

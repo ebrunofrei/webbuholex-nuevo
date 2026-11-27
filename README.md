@@ -1,12 +1,12 @@
 # BúhoLex — Plataforma Jurídica y Profesional Digital
 
-BúhoLex es una plataforma jurídica y profesional digital desarrollada por EMCCON. Su arquitectura comprende una superficie pública institucional e informativa, un backoffice interno de operadores (`/admin`) y el **Espacio Virtual Inteligente del Usuario (EVII, `/app`)**, cuyo agente jurídico cognitivo de cara al usuario es **MisharuDeep**, sustentado internamente por el motor de razonamiento y control transaccional **Hermes**.
+BúhoLex es una plataforma jurídica y profesional digital desarrollada por EMCCON. Su arquitectura comprende una superficie pública institucional e informativa, un backoffice interno de operadores (`/admin`) y el **Espacio Virtual Inteligente del Usuario (EVII, `/app`)**, cuyo agente jurídico cognitivo e identidad funcional y comercial visible de cara al usuario es **MisharuDeep**. La denominación técnica **Hermes** se conserva por compatibilidad en componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`), sujeta a refactorización progresiva en el proceso de preparación hacia producción.
 
 - **Repositorio canónico**: `C:\Projects\Buholex-rev\WebBuholex`
 - **Rama canónica**: `main`
-- **HEAD en repositorio**: `3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (`3aa6842` — `feat(hermes): implement typed commercial waiver repository and transaction foundation`)
-- **Estado de código y repositorio**: `COMMITTED` (el paquete PKG2-P2 se encuentra formalmente commiteado en el HEAD `3aa6842`)
-- **Baseline documental auditado**: arquitectura MisharuDeep/EVII/Hermes sincronizada con el commit de código `3aa6842`; la trazabilidad de su incorporación se consulta en el historial Git.
+- **HEAD en repositorio**: `b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff` — `feat(workspace): add faithful Misharu GFM markdown renderer`)
+- **Estado de código y repositorio**: `CODE_COMMITTED` (el paquete F2-UX-I3-A3-R1 de renderizado Markdown GFM fiel de Misharu y la Sala de Deliberación se encuentran formalmente commiteados en el HEAD `b905eff`)
+- **Baseline documental auditado**: arquitectura MisharuDeep/EVII/Hermes sincronizada con el commit de código `b905eff` bajo el Plan Maestro EVII V1.4 (Continuidad 27/11/2026); la trazabilidad de su incorporación se consulta en el historial Git.
 - **Baseline de producción**: `5763c5a` (deployment verificado e independiente en `https://www.buholex.com`; el HEAD actual no está desplegado)
 - **Dominio canónico de Production**: `https://www.buholex.com` (Proyecto Vercel: `webbuholex-nuevo`)
 
@@ -18,10 +18,15 @@ Para preservar la coherencia arquitectónica y evitar distorsiones de marca o al
 
 1. **BúhoLex**: Es la plataforma jurídica integral y la marca institucional del ecosistema.
 2. **Espacio Virtual Inteligente (EVII, `/app`)**: Es el área privada y autenticada de trabajo del cliente, donde residen sus proyectos, conversaciones, mensajes cifrados y herramientas de análisis.
-3. **MisharuDeep**: Es la **identidad de producto del agente jurídico cognitivo** visible al usuario (`/app/asistente/`). Procesa consultas legales, contextualiza proyectos y cita fuentes verificadas.
-4. **Hermes**: Es el **motor interno de razonamiento, control transaccional, contabilidad de cuotas y despacho de proveedores** (`lib/hermes/`, `hermes_control`). Hermes es el sustrato de ejecución y gobernanza, nunca la marca o identidad del agente de cara al usuario final.
-5. **LitisBot**: Es un producto y plataforma LegalTech **independiente** (ADR-032). No se comercializa, anuncia ni aloja dentro del flujo principal de BúhoLex.
-6. **`/asistente` (Público) vs `/app/asistente` (EVII)**:
+3. **MisharuDeep**: Es el **agente jurídico cognitivo de BúhoLex**, identidad funcional y comercial visible al usuario dentro del Espacio Virtual Inteligente (`/app/asistente/`). Procesa consultas legales, contextualiza proyectos, preserva su autonomía argumentativa y cita fuentes verificadas.
+4. **Sala de Deliberación**: Es la experiencia visual y ergonómica de deliberación jurídica en `/app/asistente`:
+   - Sala de ancho completo (*full-width*) con compositor centrado de 860px y autoexpansión vertical.
+   - Encabezado contextual compacto con metadatos del expediente/proyecto, enlace de retorno a proyectos y guardia de procesamiento activo (`isProcessing`).
+   - Panel de contexto e historial de conversaciones bajo demanda (*drawer* lateral responsive con `aria-modal="true"`, foco atrapado, compensación de scroll y backdrop).
+   - Diálogo accesible de protección de borradores ante alternancia de hilos o salida.
+5. **Hermes (Denominación técnica heredada)**: Corresponde a la denominación técnica de componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`). Su presencia en nombres de clases, archivos, endpoints, pruebas y esquemas PostgreSQL representa compatibilidad técnica y será objeto de refactorización progresiva cuando corresponda intervenir dichos componentes en la preparación para producción; no constituye una segunda identidad de agente jurídico cognitivo ni un motor cognitivo independiente y permanente de MisharuDeep.
+6. **LitisBot**: Es un producto y plataforma LegalTech **independiente** (ADR-032). No se comercializa, anuncia ni aloja dentro del flujo principal de BúhoLex.
+7. **`/asistente` (Público) vs `/app/asistente` (EVII)**:
    - `/asistente`: Página informativa institucional de orientación preliminar (`Estado: En preparación`). No ejecuta LLMs ni consume cuotas (ADR-033).
    - `/app/asistente`: Interfaz conversacional privada de **MisharuDeep** (`HermesAssistantInterface`), autenticada, con soporte de contextos duales (`general` vs `project`), mensajes cifrados con AES-256-GCM y control transaccional estricto.
 
@@ -29,18 +34,25 @@ Para preservar la coherencia arquitectónica y evitar distorsiones de marca o al
 
 ## 2. Estado General de la Arquitectura y Despliegue
 
+Los estados de evolución del sistema se clasifican de forma unívoca en:
+- `PRODUCTION_ENABLED`: Funcionalidad desplegada en producción, accesible públicamente y verificada en `https://www.buholex.com`.
+- `STAGING_VERIFIED`: Funcionalidad desplegada y auditada en entorno staging pre-producción (sujeta a gates de activación).
+- `CODE_COMMITTED`: Código fusionado e integrado formalmente en la rama `main` del repositorio canónico.
+- `IMPLEMENTED LOCAL CODE`: Código implementado y validado en entorno local de pruebas (armazón, suites Vitest/Playwright).
+
 | Componente / Dimensión | Estado de Evidencia | Realidad Técnica en el Repositorio |
 | :--- | :--- | :--- |
-| **Superficie Pública y Cumplimiento Legal (`L1`)** | `PRODUCTION-VERIFIED` | Desplegado y verificado en `webbuholex-nuevo` (`https://www.buholex.com`). Términos V1.0, Privacidad V1.0, Cookies V1.0 (timestamp `2026-10-28T22:15:28-05:00`), Libro de Reclamaciones V2. |
-| **Crawlability Foundation (`SEO-2A`)** | `PRODUCTION-VERIFIED` | `robots.txt` (`Allow: /`, `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`), `sitemap.xml`, `X-Robots-Tag: noindex, nofollow, noarchive` verificado físicamente con `HTTP 307` en `/app` y `/admin`. |
-| **Jurisprudencia Pública (Carril A)** | `PRODUCTION-VERIFIED` (Piloto) | Ingesta canónica en producción con piloto real `1417-2005-AA/TC`. Hub `/jurisprudencia` y `/jurisprudencia/[slug]` operativos. Publicación dinámica institucional completa: `COMMITTED` / pendiente verificación E2E viva. |
-| **Interpretación Jurisprudencial Hermes (Carril B)** | `LAB-VERIFIED` / `COMMITTED` | `POST /api/jurisprudence/interpret` operativo con OpenAI (`gpt-6.1-sol`), grounding verbatim, binding de anclas `A1.13B` y capa de control `hermes_control` (migraciones 0041–0043). |
-| **Fundación de Workspace Privado (EVII-01A/B)** | `COMMITTED` / `LAB-VERIFIED` | Esquema `workspace_private` (migraciones 0045–0054). Entidades `projects`, `conversations`, `messages`. Cifrado AES-256-GCM obligatorio en reposo para mensajes (cero texto plano). Claves foráneas compuestas anti-suplantación. |
-| **Orquestación Conversacional TX1/TX2/TX3** | `COMMITTED` / `LAB-VERIFIED` | `PostgresWorkspaceConversationOrchestrator` y `PostgresWorkspaceCrossSchemaCoordinator`. Transacciones atómicas de reserva (TX1), despacho durable CAS a proveedor (TX2), y finalización criptográfica con compromiso de cuota (TX3). Replay idempotente fiel sin re-invocación a LLM. |
-| **Interfaz Conversacional MisharuDeep (UI)** | `COMMITTED` / `LAB-VERIFIED` | `HermesAssistantInterface` en `/app/asistente` y `HermesProjectsManager` en `/app/proyectos`. Suite E2E de navegador autenticado en `tests/e2e/hermes/hermes-authenticated-browser.e2e.ts`. |
-| **Proveedor Conversacional en Producción/Staging** | `BLOCKED` (Falta Proveedor) | El runtime prohíbe terminantemente `SimulatedWorkspaceConversationProvider` en producción/staging (`resolveWorkspaceConversationProviderPolicy`). Requiere cablear un adaptador LLM real autorizado para conversaciones de workspace. |
-| **Resoluciones Administrativas Hermes** | `COMMITTED` / `LAB-VERIFIED` | `hermes_control.administrative_resolutions` (migración 0056) y runtime fail-closed (`POST /api/admin/hermes/resolutions`). Verificador `FailClosedHermesEvidenceVerifier` rechaza evidencia externa no conectada. |
-| **Dispensas Comerciales Dual-Control (PKG-2)** | `COMMITTED` (P1 y P2) / `LAB-VERIFIED` | Migraciones 0057–0058 (`d37531e`) y repositorio tipado `HermesCommercialWaiverRepository` (`3aa6842`). Roles aislados `hermes_waiver_*`, `hermes_control_audit_owner`. 30 tests unitarios en memoria pasando; gate físico aislado en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni exposición HTTP. |
+| **Superficie Pública y Cumplimiento Legal (`L1`)** | `PRODUCTION_ENABLED` | Desplegado y verificado en `webbuholex-nuevo` (`https://www.buholex.com`). Términos V1.0, Privacidad V1.0, Cookies V1.0 (timestamp `2026-10-28T22:15:28-05:00`), Libro de Reclamaciones V2. |
+| **Crawlability Foundation (`SEO-2A`)** | `PRODUCTION_ENABLED` | `robots.txt` (`Allow: /`, `Disallow: /app/, /admin/, /editorial/, /api/, /auth/`), `sitemap.xml`, `X-Robots-Tag: noindex, nofollow, noarchive` verificado físicamente con `HTTP 307` en `/app` y `/admin`. |
+| **Jurisprudencia Pública (Carril A)** | `PRODUCTION_ENABLED` (Piloto) | Ingesta canónica en producción con piloto real `1417-2005-AA/TC`. Hub `/jurisprudencia` y `/jurisprudencia/[slug]` operativos. Publicación dinámica institucional completa: `CODE_COMMITTED` / pendiente verificación E2E viva. |
+| **Interpretación Jurisprudencial Hermes (Carril B)** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | `POST /api/jurisprudence/interpret` operativo con OpenAI (`gpt-6.1-sol`), grounding verbatim, binding de anclas `A1.13B` y capa de control `hermes_control` (migraciones 0041–0043). |
+| **Fundación de Workspace Privado (EVII-01A/B)** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | Esquema `workspace_private` (migraciones 0045–0054). Entidades `projects`, `conversations`, `messages`. Cifrado AES-256-GCM obligatorio en reposo para mensajes (cero texto plano). Claves foráneas compuestas anti-suplantación. |
+| **Orquestación Conversacional TX1/TX2/TX3** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | `PostgresWorkspaceConversationOrchestrator` y `PostgresWorkspaceCrossSchemaCoordinator`. Transacciones atómicas de reserva (TX1), despacho durable CAS a proveedor (TX2), y finalización criptográfica con compromiso de cuota (TX3). Replay idempotente fiel sin re-invocación a LLM. |
+| **Sala de Deliberación MisharuDeep (UI — EVII-04)** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | `HermesAssistantInterface` en `/app/asistente` y `HermesProjectsManager` en `/app/proyectos`. Sala de ancho completo, compositor ergonómico de 860px, panel contextual bajo demanda con `aria-modal="true"` y protección de borradores (`31c174d`). Suite de 157 pruebas pasando. |
+| **Renderizador Markdown GFM Fiel (A3-R1)** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | `MisharuRenderer` en `components/workspace/cognitive/misharu-renderer.tsx` (`b905eff`). Renderizado AST con `react-markdown` y `remark-gfm`, autonomía argumentativa, saneamiento estricto `safe-url.ts`, imágenes inertes, tablas GFM responsive y 27 pruebas dedicadas pasando. |
+| **Proveedor Conversacional en Producción/Staging** | `BLOCKED` (Falta Proveedor) | El runtime prohíbe terminantemente `SimulatedWorkspaceConversationProvider` en producción/staging (`resolveWorkspaceConversationProviderPolicy`). Requiere cablear un adaptador LLM real autorizado para conversaciones de workspace (EVII-03). |
+| **Resoluciones Administrativas Hermes** | `CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE` | `hermes_control.administrative_resolutions` (migración 0056) y runtime fail-closed (`POST /api/admin/hermes/resolutions`). Verificador `FailClosedHermesEvidenceVerifier` rechaza evidencia externa no conectada. |
+| **Dispensas Comerciales Dual-Control (PKG-2)** | `CODE_COMMITTED` (P1 y P2) / `IMPLEMENTED LOCAL CODE` | Migraciones 0057–0058 (`d37531e`) y repositorio tipado `HermesCommercialWaiverRepository` (`3aa6842`). Roles aislados `hermes_waiver_*`, `hermes_control_audit_owner`. 30 tests unitarios en memoria pasando; gate físico aislado en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni exposición HTTP. |
 | **Billetera Comercial / Pagos Usuario Hermes** | `PLANNED` | `hermes_control` gestiona cuotas técnicas (`subject_entitlements`, `subject_quota_usage`). No existe billetera de recarga de saldo ni pasarela de compra de créditos para usuarios finales en `/app`. |
 
 ---
@@ -157,20 +169,35 @@ El repositorio contiene **59 migraciones canónicas** en `database/migrations/` 
 
 ---
 
-## 5. Paquete PKG2-P2 (Implementación y Cierre en Git — HEAD 3aa6842)
+## 5. Evolución y Cierre de Paquetes en Git (HEAD b905eff)
 
-El paquete **PKG2-P2** (`feat(hermes): implement typed commercial waiver repository and transaction foundation`) se encuentra **COMMITTED** en el HEAD `3aa6842eba0bc07ce7bf38613ca425f19aebc4c5`, conteniendo exactamente los tres archivos validados:
-- `lib/hermes/control/hermes-commercial-waiver-contracts.ts` (blob `7f9485f33fe14daeceac68de91cc7a9828791426`)
-- `lib/hermes/control/hermes-commercial-waiver-repository.ts` (blob `0374087d73c6562af81c1c0c16f376dc1c0ea733`)
-- `tests/hermes-commercial-waiver-repository.test.ts` (blob `590a77fcdbe2860addb8b28be4a9b965676e4633`)
+El repositorio canónico integra formalmente la evolución del Espacio Virtual Inteligente (EVII-04):
 
-**Evidencia y Estado de Verificación**:
-- `COMMITTED / SOURCE REVIEW PASSED / ISOLATED POSTGRESQL 17 PHYSICAL GATE PREVIOUSLY REPORTED AS PASSED`.
-- 30 pruebas unitarias en memoria pasando en `tests/hermes-commercial-waiver-repository.test.ts`.
-- Validación estática de tipos sin aserciones inseguras (`as any`, `@ts-ignore`).
-- Preservación estricta de `FailClosedHermesEvidenceVerifier` y cero acoplamiento prematuro al coordinador de liquidación positiva.
-- Invariante de aislamiento: el paquete no expone endpoints HTTP ni modifica la autoridad de los coordinadores en vuelo.
-- Paquetes posteriores PKG-3 a PKG-5 no están autorizados de forma anticipada.
+### 5.1 Paquete PKG2-P2 (`3aa6842`)
+- `feat(hermes): implement typed commercial waiver repository and transaction foundation`:
+  - `lib/hermes/control/hermes-commercial-waiver-contracts.ts`
+  - `lib/hermes/control/hermes-commercial-waiver-repository.ts`
+  - `tests/hermes-commercial-waiver-repository.test.ts` (30 pruebas unitarias en memoria pasando).
+  - Aislamiento estricto: sin endpoints HTTP ni acoplamiento al coordinador positivo.
+
+### 5.2 Consolidación de Sala de Deliberación (`31c174d` — F2-UX-I3-I3)
+- `feat(workspace): consolidate MisharuDeep responsive deliberation UX`:
+  - Sala de ancho completo (*full-width*) con compositor centrado de 860px y autoexpansión vertical ergonómica.
+  - Encabezado contextual compacto con metadatos del expediente/proyecto, enlace de retorno seguro y guardia de procesamiento activo (`isProcessing`).
+  - Panel contextual de metadatos e historial de conversaciones bajo demanda (*drawer* responsive con aislamiento modal `aria-modal="true"`, foco atrapado, compensación de scroll al cargar mensajes anteriores y backdrop de bloqueo de puntero).
+  - Diálogo accesible de protección de borradores (`EVII-04-FRONTEND-01A`).
+
+### 5.3 Renderizador Markdown GFM Fiel de Misharu (`b905eff` — F2-UX-I3-A3-R1)
+- `feat(workspace): add faithful Misharu GFM markdown renderer`:
+  - **Autonomía argumentativa**: MisharuDeep estructura libremente su razonamiento jurídico sin plantillas rígidas impuestas en la UI.
+  - **Motor AST**: Procesamiento de CommonMark y GFM mediante `react-markdown` y `remark-gfm` en árbol de sintaxis abstracta sin inyección de HTML en bruto.
+  - **Saneamiento estricto de URLs**: Módulo `components/workspace/cognitive/safe-url.ts` con límite `MAX_SAFE_URL_LENGTH = 2048`, rechazo de espacios y controles ASCII, y validación exclusiva de esquemas `http:` y `https:`.
+  - **Imágenes inertes**: Interceptación de etiquetas `<img>` reemplazadas por marcadores textuales accesibles (`span.inertImage`) para evitar la carga automática de imágenes remotas no autorizadas desde la interfaz del usuario.
+  - **Neutralización de HTML**: Escape seguro de cualquier etiqueta HTML en bruto.
+  - **Jerarquía semántica**: Mapeo accesible h1 ➔ `<h3>`, h2 ➔ `<h4>`, h3 ➔ `<h5>`, h4 ➔ `<h6>`, h5 ➔ `<div role="heading" aria-level={7}>`, h6 ➔ `<div role="heading" aria-level={8}>`.
+  - **Tablas GFM responsive**: Envoltorio `tableWrapper` con desplazamiento horizontal suave y estilos para modos claro y oscuro.
+  - **Compatibilidad**: Wrapper retrocompatible `SafeRichText` preservando la API pública histórica.
+  - Documentación técnica detallada: [docs/architecture/misharu-markdown-renderer-architecture.md](docs/architecture/misharu-markdown-renderer-architecture.md).
 
 ---
 
@@ -184,11 +211,19 @@ pnpm install
 pnpm lint
 pnpm typecheck
 
-# Suite de pruebas unitarias seguras (sin acceso a base de datos externa ni red)
+# Suite de pruebas unitarias seguras de control y dispensas Hermes
 pnpm test tests/hermes-commercial-waiver-repository.test.ts --run
 pnpm test tests/hermes-administrative-contracts.test.ts --run
 pnpm test tests/hermes-commercial-waiver-dual-control-schema.test.ts --run
 pnpm test tests/hermes-commercial-waiver-role-isolation-schema.test.ts --run
+
+# Suite completa de la Sala de Deliberación y Renderizador Misharu (230 pruebas)
+pnpm test tests/misharu-faithful-markdown-renderer.test.tsx --run
+pnpm test tests/cognitive-message-presentation.test.tsx --run
+pnpm test tests/hermes-assistant-deliberation-header.test.tsx --run
+pnpm test tests/hermes-assistant-composer-ergonomics.test.tsx --run
+pnpm test tests/hermes-assistant-responsive-drawer.test.tsx --run
+pnpm test tests/hermes-assistant-interface.test.tsx --run
 
 # Compilación de producción
 pnpm build
@@ -222,14 +257,21 @@ El desarrollo del proyecto opera bajo un modelo de gobernanza estricto entre el 
 ## 8. Riesgos Arquitectónicos Conocidos y Próximos Hitos
 
 ### 8.1 Riesgos / Bloqueos (P0 / P1 / P2)
-- **P0 — Falta de Adaptador LLM Real para Conversaciones**: `SimulatedWorkspaceConversationProvider` está aislado y bloqueado en producción/staging por diseño. Para desplegar MisharuDeep conversacional en `/app/asistente`, se debe implementar y autorizar un adaptador real (ej. OpenAI/Anthropic con grounding y filtrado de prompts) conectado a `PostgresWorkspaceConversationOrchestrator`.
+- **P0 — Falta de Adaptador LLM Real para Conversaciones (EVII-03)**: `SimulatedWorkspaceConversationProvider` está aislado y bloqueado en producción/staging por diseño (`resolveWorkspaceConversationProviderPolicy`). Para desplegar MisharuDeep conversacional en `/app/asistente`, se debe implementar y autorizar un adaptador real (ej. OpenAI/Anthropic con grounding y filtrado de prompts) conectado a `PostgresWorkspaceConversationOrchestrator`, manteniendo pendientes los gates de integración y verificación correspondientes a EVII-03.
 - **P1 — Billetera de Usuario y Recarga Inexistentes**: No existe un modelo de saldo/créditos de usuario final monetizable ni pasarela de pago para compra de cuotas de Hermes. El sistema opera actualmente con `monthly_quota` administrativa en `hermes_control.subject_entitlements`.
 - **P2 — Exposición Administrativa de Dispensas (PKG-3 Pendiente)**: Con PKG2-P2 formalmente commiteado, el repositorio tipado existe pero permanece desacoplado del flujo HTTP externo. La exposición de endpoints administrativos (`PKG-3`, `/api/admin/hermes/waivers`) requiere diseño y autorización explícita independiente.
 
-### 8.2 Siguiente Hito Recomendado
-- **Cierre formal de PKG2-P2 en Git alcanzado** (`3aa6842`).
-- **Definición de PKG-3**: Exposición HTTP controlada para el flujo de dispensas comerciales en `/api/admin/hermes/waivers` con doble operador autenticado (sujeto a autorización independiente).
-- **Diseño del Adaptador LLM Conversacional Real** para MisharuDeep en EVII, como prioridad independiente con su propio gate de arquitectura, reemplazando el simulador en entornos no-locales. (Nota: no confundir con EVII-05, que en el Master Plan corresponde a Proyectos).
+### 8.2 Trazabilidad de Hitos y Estado de Cierre
+- **Cierre formal en Git**:
+  - `3aa6842`: Paquete PKG2-P2 commiteado.
+  - `31c174d`: Consolidación Sala de Deliberación commiteada (F2-UX-I3-I3, hito frontal concreto dentro de EVII-04).
+  - `b905eff`: Renderizador Markdown GFM Fiel de Misharu commiteado (F2-UX-I3-A3-R1, hito de presentación concreto dentro de EVII-04).
+- **Distinción de Disponibilidad y Fases**:
+  - El cierre de código a nivel local (`CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE`) con 230/230 pruebas aprobadas en el subsistema de deliberación no equivale a disponibilidad activa en `STAGING_VERIFIED` ni en `PRODUCTION_ENABLED`. La activación en entornos superiores requiere la superación de sus gates específicos independientes.
+  - **EVII-04 como fase integral permanece pendiente de sus criterios de aceptación finales** (el avance local de la Sala de Deliberación y el renderizador constituye la culminación de hitos específicos, no el cierre global de la fase).
+  - **EVII-03 permanece sujeto a la reconciliación contractual y operativa del adaptador conversacional real** para entornos staging y producción.
+- **Continuidad Plan Maestro EVII V1.4**:
+  - Continuidad secuencial prevista conforme a la progresión gobernada de EVII-00 a EVII-11.
 
 ---
 
@@ -238,6 +280,7 @@ El desarrollo del proyecto opera bajo un modelo de gobernanza estricto entre el 
 ### 9.1 Arquitectura, Identidad y Fronteras de Seguridad
 - Resumen del Sistema: [docs/architecture/system-overview.md](docs/architecture/system-overview.md)
 - Arquitectura Owl, Hermes, MisharuDeep y EVII: [docs/architecture/owl-hermes-architecture.md](docs/architecture/owl-hermes-architecture.md)
+- Arquitectura del Renderizador Markdown Fiel de Misharu: [docs/architecture/misharu-markdown-renderer-architecture.md](docs/architecture/misharu-markdown-renderer-architecture.md)
 - Fronteras de Seguridad, Roles PostgreSQL y Cifrado AES-256-GCM: [docs/architecture/security-boundaries.md](docs/architecture/security-boundaries.md)
 - Arquitectura de Autenticación y Áreas Privadas: [docs/auth-boundary-architecture.md](docs/auth-boundary-architecture.md)
 - Guard de Rutas Privadas (`/app` y `/admin`): [docs/workspace-route-guard.md](docs/workspace-route-guard.md)

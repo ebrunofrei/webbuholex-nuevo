@@ -1,10 +1,10 @@
 # Technical Roadmap & Product Direction
 
-Este documento registra el estado real del proyecto BúhoLex al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (cierre de PKG2-P2) en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`), los hitos ya cerrados y verificados en Production, el estado actual de los carriles técnicos y la evolución ejecutada del **Espacio Virtual Inteligente (EVII, `/app`)**, el agente **MisharuDeep** y el motor interno **Hermes**.
+Este documento registra el estado real del proyecto BúhoLex al `HEAD b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff` — evolución hacia EVII-04) en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`), los hitos ya cerrados y verificados en Production, el estado actual de los carriles técnicos y la evolución ejecutada del **Espacio Virtual Inteligente (EVII, `/app`)**, el agente **MisharuDeep**, la **Sala de Deliberación** y el motor interno **Hermes**.
 
 ---
 
-## 1. Estado General del Proyecto (`HEAD 3aa6842` — Cierre de PKG2-P2)
+## 1. Estado General del Proyecto (`HEAD b905eff`)
 
 - **Production desplegado y verificado (`HEAD 5763c5a`)**:
   - **Proyecto Vercel**: `webbuholex-nuevo`
@@ -41,20 +41,23 @@ Este documento registra el estado real del proyecto BúhoLex al `HEAD 3aa6842eba
 | **HERMES ADMIN RESOLUTIONS (D6-B6-B)** | `CLOSED` | `73982ef` a `8ed7370` — Resoluciones administrativas para operaciones ambiguas (migraciones `0055`–`0056`) |
 | **HERMES COMMERCIAL WAIVER ROLE ISOLATION (PKG-2-P1)** | `CLOSED` | `49c3481`, `d37531e` — Migraciones `0057` y `0058`: dual-control y roles aislados `hermes_waiver_*` |
 | **HERMES COMMERCIAL WAIVER REPOSITORY (PKG-2-P2)** | `COMMITTED / LAB-VERIFIED` | `3aa6842` — `lib/hermes/control/hermes-commercial-waiver-*` y suite de tests (30 unit tests en memoria pasando) |
+| **EVII-04 SUB-HITO (SALA DE DELIBERACIÓN RESPONSIVE — F2-UX-I3-I3)** | `CLOSED` | `31c174d` — Sala de ancho completo, compositor 860px, encabezado contextual compacto y panel accesible bajo demanda (`aria-modal="true"`) |
+| **EVII-04 SUB-HITO (RENDERIZADOR MARKDOWN GFM FIEL — F2-UX-I3-A3-R1)** | `CLOSED` | `b905eff` — `MisharuRenderer`: autonomía argumentativa, compilación AST `react-markdown` + `remark-gfm`, `safe-url.ts`, imágenes inertes y 27 pruebas dedicadas pasando |
+| **EVII-04 (FASE INTEGRAL SALA DE DELIBERACIÓN)** | `PENDING CRITERIA` | La fase integral permanece sujeta a sus criterios de aceptación finales y gates de integración |
 
 ---
 
 ## 3. Estado Actual por Carriles Técnicos
 
 ### 3.1 Identidades y Separación Conceptual
-- **MisharuDeep**: Agente jurídico cognitivo visible de BúhoLex en `/app/asistente/`.
-- **Hermes**: Motor interno de razonamiento, control transaccional y despacho de cuotas.
+- **MisharuDeep**: Agente jurídico cognitivo de BúhoLex, identidad funcional y comercial visible al usuario dentro del Espacio Virtual Inteligente (`/app/asistente/`).
+- **Hermes (Denominación técnica heredada)**: Denominación técnica de componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`). Se conserva por compatibilidad técnica y será objeto de refactorización progresiva cuando corresponda intervenir dichos componentes en la preparación para producción; su presencia en el código representa compatibilidad técnica, no una segunda identidad de agente jurídico cognitivo ni un motor cognitivo independiente y permanente de MisharuDeep.
 - **BúhoLex**: Plataforma jurídica institucional y Espacio Virtual Inteligente (`/app`).
 - **LitisBot**: Plataforma LegalTech externa separada (ADR-032).
 
 ### 3.2 Carril Espacio Virtual Inteligente (`/app`)
 - **Implementado en código**:
-  - `/app/asistente`: Experiencia conversacional completa de **MisharuDeep** (`HermesAssistantInterface`). Carga de hilos por proyecto o generales, envío atómico, recepción y descifrado de mensajes, reintentos idempotentes y descarte seguro en cambio de ámbito.
+  - `/app/asistente`: **Sala de Deliberación de MisharuDeep** (`HermesAssistantInterface`). Experiencia visual a ancho completo, compositor ergonómico centrado de 860px, encabezado contextual compacto con guardia de navegación en procesamiento activo, panel contextual bajo demanda con aislamiento modal accesible (`aria-modal="true"`, foco atrapado, compensación de scroll), diálogo accesible de protección de borradores, renderizador Markdown GFM fiel (`MisharuRenderer`, AST, `safe-url.ts`, imágenes inertes, tablas responsive) y suite de 230 pruebas pasando. Carga de hilos por proyecto o generales, envío atómico, recepción y descifrado de mensajes, reintentos idempotentes y descarte seguro en cambio de ámbito.
   - `/app/proyectos`: Gestión privada de expedientes/proyectos (`HermesProjectsManager`) con enlace de apertura en MisharuDeep.
   - Pipeline de orquestación TX1/TX2/TX3 con garantías at-most-once y descarte de respuestas canceladas (*drain-discard*).
 - **Rutas con `WorkspacePlaceholder`**: `/app` (`Inicio`), `/app/jurisprudencia`, `/app/documentos`, `/app/automatizaciones`, `/app/biblioteca`, `/app/productos`, `/app/servicios`, `/app/cuenta`.

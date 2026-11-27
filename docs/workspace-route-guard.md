@@ -1,6 +1,6 @@
 # Guard de rutas del workspace (`/app`) y backoffice (`/admin`)
 
-Este documento registra el comportamiento vigente de protección de rutas privadas en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5` (cierre de PKG2-P2).
+Este documento registra el comportamiento vigente de protección de rutas privadas en `C:\Projects\Buholex-rev\WebBuholex` al `HEAD b905eff9c73847acfae59a245fd990319b68c08e` (`b905eff` — evolución hacia EVII-04).
 
 ---
 
@@ -11,9 +11,9 @@ Este documento registra el comportamiento vigente de protección de rutas privad
 - **Protección de sesión**:
   - `middleware.ts` y `app/app/layout.tsx` (`requireWorkspaceSession("/app")`) exigen sesión autenticada válida (`provider: "auth0" | "supabase"`).
   - Sin sesión autenticada, toda solicitud redirige con `HTTP 307` a `/iniciar-sesion?returnTo=<ruta-interna-saneada>`.
-- **Clasificación exacta de rutas bajo `app/app/**` al `HEAD 3aa6842`**:
+- **Clasificación exacta de rutas bajo `app/app/**` al `HEAD b905eff`**:
   1. **A. Rutas funcionales operativas con componentes dedicados (NO `WorkspacePlaceholder`)**:
-     - `/app/asistente`: Renderiza `HermesAssistantInterface` bajo la identidad visible **MisharuDeep** (agente jurídico cognitivo). Permite alternancia de contexto (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, envío atómico y recepción de mensajes cifrados en reposo.
+     - `/app/asistente`: Renderiza la **Sala de Deliberación de MisharuDeep** (`HermesAssistantInterface`). Ofrece experiencia a ancho completo con compositor centrado de 860px, encabezado contextual compacto con guardia de procesamiento activo, panel de contexto e historial bajo demanda accesible (`aria-modal="true"`), alternancia de contexto (`general` vs `project`), diálogo accesible de protección de borradores, renderizador Markdown GFM fiel (`MisharuRenderer`), envío atómico y recepción de mensajes cifrados en reposo.
      - `/app/proyectos`: Renderiza `HermesProjectsManager` para administración de proyectos privados y enlace directo hacia MisharuDeep (`/app/asistente?projectId=...`).
   2. **B. Rutas principales con `WorkspacePlaceholder`**:
      - `/app` (`Inicio`)

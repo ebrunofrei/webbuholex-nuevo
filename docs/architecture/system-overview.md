@@ -1,6 +1,6 @@
 # System Overview
 
-Este documento describe la arquitectura vigente del sistema BúhoLex en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`, `HEAD 3aa6842eba0bc07ce7bf38613ca425f19aebc4c5`), incorporando el cierre formal de `PKG2-P2` (Repositorio tipado de dispensas comerciales de Hermes).
+Este documento describe la arquitectura vigente del sistema BúhoLex en el repositorio canónico `C:\Projects\Buholex-rev\WebBuholex` (rama `main`, `HEAD b905eff9c73847acfae59a245fd990319b68c08e` — `b905eff`), incorporando el cierre formal del paquete de dispensas comerciales (`PKG2-P2`), la consolidación de la Sala de Deliberación (`F2-UX-I3-I3`) y el Renderizador Markdown GFM Fiel de Misharu (`F2-UX-I3-A3-R1`).
 
 ---
 
@@ -8,8 +8,9 @@ Este documento describe la arquitectura vigente del sistema BúhoLex en el repos
 
 - **BúhoLex**: Plataforma digital jurídica e institucional.
 - **Espacio Virtual Inteligente (EVII, `/app`)**: Área privada y autenticada de trabajo del usuario (proyectos, conversaciones, documentos).
-- **MisharuDeep**: Identidad de cara al usuario del **agente jurídico cognitivo** (`/app/asistente/`).
-- **Hermes**: Motor interno de razonamiento, despacho a proveedores, control de cuotas, transacciones multi-esquema y dispensas administrativas (`lib/hermes/`, `hermes_control`). Hermes **no** es la identidad visible del asistente de cara al cliente.
+- **MisharuDeep**: Agente jurídico cognitivo de BúhoLex, identidad funcional y comercial visible al usuario dentro del Espacio Virtual Inteligente (`/app/asistente/`). Procesa consultas legales, contextualiza expedientes y formula argumentaciones preservando su autonomía discursiva.
+- **Sala de Deliberación**: Entorno ergonómico de deliberación jurídica con ancho completo, compositor centrado de 860px, panel de contexto e historial bajo demanda accesible con `aria-modal="true"`, foco atrapado y backdrop, encabezado contextual con metadatos y guardia de procesamiento activo, y diálogo accesible de protección de borradores.
+- **Hermes (Denominación técnica heredada)**: Denominación técnica de componentes de ejecución, control transaccional, cuotas, persistencia y operaciones administrativas (`lib/hermes/`, `hermes_control`). Se conserva por compatibilidad técnica y será objeto de refactorización progresiva en el proceso de preparación hacia producción; no constituye una segunda identidad de agente jurídico cognitivo ni un motor cognitivo independiente y permanente de MisharuDeep.
 - **LitisBot**: Plataforma de litigio y LegalTech **independiente** (ADR-032). No forma parte de la experiencia directa de BúhoLex.
 
 ---
@@ -17,6 +18,7 @@ Este documento describe la arquitectura vigente del sistema BúhoLex en el repos
 ## 2. Tecnologías Principales
 
 - **Frontend / Framework**: Next.js 15 (App Router), React 19, TypeScript.
+- **Presentación Markdown GFM**: `react-markdown` (v10.1.0) y `remark-gfm` (v4.0.1) mediante compilación AST, saneamiento de enlaces HTTP/HTTPS en `safe-url.ts` (límite 2048 caracteres), imágenes inertes accesibles (evitando la carga automática de imágenes remotas no autorizadas desde la interfaz) y tablas responsive con scroll horizontal.
 - **Base de Datos y Autoridad de Autorización**: PostgreSQL (alojado en Supabase), estructurado con esquemas y roles de privilegio mínimo:
   - `complaints_private`: Libro de reclamaciones y trazabilidad legal.
   - `authorization`: Catálogo de operadores internos, roles y asignación de capacidades.
@@ -30,7 +32,7 @@ Este documento describe la arquitectura vigente del sistema BúhoLex en el repos
 - **ORM / Query Builder**: Drizzle ORM.
 - **Validación Estructural**: Zod.
 - **Analítica Pública**: Vercel Web Analytics (`@vercel/analytics/react`).
-- **Testing**: Vitest (pruebas unitarias e integración en memoria/arnés PostgreSQL) y Playwright (pruebas E2E de navegador autenticado).
+- **Testing**: Vitest (230 pruebas unitarias e integración en el subsistema de deliberación pasando en memoria/arnés PostgreSQL) y Playwright (pruebas E2E de navegador autenticado).
 
 ---
 
@@ -38,12 +40,13 @@ Este documento describe la arquitectura vigente del sistema BúhoLex en el repos
 
 - **Production (`https://www.buholex.com`)**: Despliegue activo y verificado correspondiente a la línea base pública `5763c5a`:
   - Home pública (`/`), `robots.txt`, `sitemap.xml`, documentos legales V1.0 (`/privacidad`, `/terminos`, `/cookies`), Libro de Reclamaciones V2 (`/libro-de-reclamaciones`), protección `HTTP 307` con `X-Robots-Tag: noindex, nofollow, noarchive` sobre `/app` y `/admin`, y Vercel Web Analytics recibiendo tráfico real.
-- **Evolución del Repositorio hacia `HEAD 3aa6842`**:
+- **Evolución del Repositorio hacia `HEAD b905eff`**:
   - Implementación completa del espacio de trabajo privado en base de datos (`workspace_private`, migraciones `0045` a `0054`).
   - Orquestación conversacional segura en tres fases (TX1 reserva atómica, TX2 despacho protegido con CAS lease, TX3 finalización con cifrado AES-256-GCM y compromiso de cuota).
-  - Frontend autenticado de **MisharuDeep** en `/app/asistente` (`HermesAssistantInterface`) y gestor de **Proyectos** en `/app/proyectos` (`HermesProjectsManager`).
-  - Esquema y roles de liquidación administrativa y dispensas comerciales dual-control (migraciones `0056` a `0058`).
   - Paquete `PKG2-P2` commiteado (`3aa6842`): repositorio tipado de dispensas comerciales (`hermes-commercial-waiver-repository.ts`), con 30 pruebas unitarias en memoria y gate físico aislado en PG17 previamente reportado como superado. Sin cableado al coordinador positivo ni endpoints HTTP.
+  - Consolidación de la Sala de Deliberación commiteada (`31c174d` — F2-UX-I3-I3): diseño a ancho completo, compositor centrado de 860px, encabezado contextual compacto con guardia de navegación en procesamiento activo, panel contextual bajo demanda con aislamiento modal `aria-modal="true"` y protección de borradores como hito frontal concreto dentro de EVII-04.
+  - Renderizador Markdown GFM Fiel de Misharu commiteado (`b905eff` — F2-UX-I3-A3-R1): autonomía argumentativa sin plantillas rígidas impuestas en la UI, compilación AST con `react-markdown` y `remark-gfm`, sanitización de URLs con `safe-url.ts`, imágenes inertes, tablas GFM y 27 pruebas dedicadas aprobadas como hito de presentación concreto dentro de EVII-04.
+  - **Distinción de estado y fases**: El cierre de código a nivel local (`CODE_COMMITTED` / `IMPLEMENTED LOCAL CODE`) no equivale a disponibilidad activa en `STAGING_VERIFIED` ni en `PRODUCTION_ENABLED`. EVII-04 como fase integral permanece pendiente de sus criterios de aceptación finales, y EVII-03 permanece sujeto a la reconciliación del adaptador conversacional real para staging/producción.
 
 ---
 
@@ -58,7 +61,7 @@ Este documento describe la arquitectura vigente del sistema BúhoLex en el repos
 ### 4.2 Área Privada del Cliente (`/app` — Espacio Virtual Inteligente)
 - Protegida por `middleware.ts` y `app/app/layout.tsx` (`requireWorkspaceSession("/app")`), con redirección `HTTP 307` hacia `/iniciar-sesion?returnTo=%2Fapp` y cabecera `X-Robots-Tag: noindex, nofollow, noarchive`.
 - **Rutas operativas en código**:
-  - `/app/asistente`: Interfaz de **MisharuDeep** con alternancia estricta de alcance (`general` vs `project`), descarte preventivo de borradores en cambio de contexto, y renderizado de mensajes descifrados.
+  - `/app/asistente`: **Sala de Deliberación de MisharuDeep** (`HermesAssistantInterface`). Experiencia a ancho completo con compositor ergonómico centrado de 860px, autoexpansión vertical, panel contextual bajo demanda con aislamiento modal accesible (`aria-modal="true"`, foco atrapado y backdrop), diálogo accesible de protección de borradores, alternancia estricta de alcance (`general` vs `project`), y renderizador Markdown GFM fiel (`MisharuRenderer`, ver [docs/architecture/misharu-markdown-renderer-architecture.md](misharu-markdown-renderer-architecture.md)).
   - `/app/proyectos`: Gestor de proyectos privados (`HermesProjectsManager`), enlace directo a MisharuDeep y archivo de expedientes.
 - **Rutas con `WorkspacePlaceholder`**: `/app` (`Inicio`), `/app/jurisprudencia`, `/app/documentos`, `/app/automatizaciones`, `/app/biblioteca`, `/app/productos`, `/app/servicios`, `/app/cuenta`.
 - **Rutas de guardia/compatibilidad**: `/app/reclamos/*` y `/app/admin/sandbox/culqi-token` (evalúan permisos server-side y redirigen a `/admin/*`).
