@@ -142,6 +142,120 @@ export function HermesAssistantInterface() {
   const mountedRef = useRef<boolean>(true);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  // Responsive Drawer State (F2-UX-I3-I3-I1)
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  const drawerToggleRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const prevDrawerOpenRef = useRef<boolean>(false);
+
+  // Composer Ergonomics & Auto-expanding Textarea (F2-UX-I3-I3-A2-COMPOSER-C1)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const adjustTextareaHeight = useCallback(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    // Reset height temporarily to allow shrink on text deletion
+    textarea.style.height = "auto";
+
+    const isLandscapeCompact =
+      typeof window !== "undefined" &&
+      window.innerHeight <= 500 &&
+      window.innerWidth > window.innerHeight;
+    const isMobile =
+      typeof window !== "undefined" && window.innerWidth <= 640;
+
+    let minHeight = 100;
+    let maxHeight = 320;
+
+    if (isLandscapeCompact) {
+      minHeight = 48;
+      maxHeight = 100;
+    } else if (isMobile) {
+      minHeight = 72;
+      maxHeight = 180;
+    }
+
+    const scrollHeight = textarea.scrollHeight;
+    const targetHeight = Math.min(Math.max(scrollHeight, minHeight), maxHeight);
+    textarea.style.height = `${targetHeight}px`;
+    textarea.style.overflowY = scrollHeight > maxHeight ? "auto" : "hidden";
+  }, []);
+
+  useEffect(() => {
+    adjustTextareaHeight();
+  }, [inputText, adjustTextareaHeight]);
+
+  useEffect(() => {
+    window.addEventListener("resize", adjustTextareaHeight);
+    return () => window.removeEventListener("resize", adjustTextareaHeight);
+  }, [adjustTextareaHeight]);
+
+  const handleToggleDrawer = useCallback(() => {
+    setIsDrawerOpen((prev) => !prev);
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setIsDrawerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (isDrawerOpen && !prevDrawerOpenRef.current) {
+      drawerCloseRef.current?.focus();
+    } else if (!isDrawerOpen && prevDrawerOpenRef.current) {
+      drawerToggleRef.current?.focus();
+    }
+    prevDrawerOpenRef.current = isDrawerOpen;
+  }, [isDrawerOpen]);
+
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setIsDrawerOpen(false);
+        drawerToggleRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [isDrawerOpen]);
+
+  const handleSidebarKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDrawerOpen(false);
+        drawerToggleRef.current?.focus();
+        return;
+      }
+      if (e.key === "Tab" && isDrawerOpen && sidebarRef.current) {
+        const focusable = sidebarRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (!focusable || focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+
+        if (e.shiftKey) {
+          if (document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    },
+    [isDrawerOpen]
+  );
+
   // Concurrency Guard & Context Identity (HERMES-CONCURRENCY-01)
   const selectionRef = useRef<ActiveSelectionContext>({
     scopeKind: initialProjectId ? "project" : "general",
@@ -164,6 +278,7 @@ export function HermesAssistantInterface() {
 
   // Coherent Project Selection & Navigation Transition (C3-01 / EVII-04-FRONTEND-01A-R1)
   const executeProjectSelect = useCallback((projectId: string) => {
+    setIsDrawerOpen(false);
     loadConversationsSeqRef.current++;
     loadMessagesSeqRef.current++;
 
@@ -734,15 +849,15 @@ export function HermesAssistantInterface() {
     const res =
       targetScope === "general"
         ? await fetchHermesConversations(
-            { scopeKind: "general" },
-            { limit: 20, cursor: conversationsNextCursor }
-          )
+          { scopeKind: "general" },
+          { limit: 20, cursor: conversationsNextCursor }
+        )
         : targetProjectId
-        ? await fetchHermesConversations(
+          ? await fetchHermesConversations(
             { scopeKind: "project", projectId: targetProjectId },
             { limit: 20, cursor: conversationsNextCursor }
           )
-        : null;
+          : null;
 
     if (!mountedRef.current) return;
     if (
@@ -825,6 +940,7 @@ export function HermesAssistantInterface() {
   };
 
   const executeConversationSelect = (convId: string) => {
+    setIsDrawerOpen(false);
     scrollRestoreRef.current = null;
     setMessages([]);
     setHasMoreMessages(false);
@@ -844,6 +960,7 @@ export function HermesAssistantInterface() {
   };
 
   const executeCreateProject = async (projectName: string) => {
+    setIsDrawerOpen(false);
     const originScope = scopeKind;
 
     setCreatingProjectLoading(true);
@@ -873,6 +990,7 @@ export function HermesAssistantInterface() {
     if (creatingConversationLoading) return;
     if (scopeKind === "project" && !selectedProjectId) return;
 
+    setIsDrawerOpen(false);
     setCreatingConversationLoading(true);
 
     const originScope = scopeKind;
@@ -882,9 +1000,9 @@ export function HermesAssistantInterface() {
       scopeKind === "general"
         ? await createHermesConversation({ scopeKind: "general" })
         : await createHermesConversation({
-            scopeKind: "project",
-            projectId: selectedProjectId as string,
-          });
+          scopeKind: "project",
+          projectId: selectedProjectId as string,
+        });
 
     if (!mountedRef.current) return;
 
@@ -985,6 +1103,7 @@ export function HermesAssistantInterface() {
 
   const handleConfirmTransition = () => {
     if (!pendingTransition) return;
+    setIsDrawerOpen(false);
     const transition = pendingTransition;
     setPendingTransition(null);
 
@@ -1462,8 +1581,37 @@ export function HermesAssistantInterface() {
         </div>
       )}
 
+      {/* Responsive Drawer Backdrop (F2-UX-I3-I3-I1) */}
+      {isDrawerOpen && (
+        <div
+          className={styles.drawerBackdrop}
+          onClick={handleCloseDrawer}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Left Sidebar: Scope, Projects and Conversations */}
-      <aside className={styles.sidebar} aria-label="Gestión de proyectos y conversaciones">
+      <aside
+        id="hermes-sidebar-drawer"
+        ref={sidebarRef}
+        role={isDrawerOpen ? "dialog" : undefined}
+        aria-modal={isDrawerOpen ? "true" : undefined}
+        onKeyDown={handleSidebarKeyDown}
+        className={`${styles.sidebar} ${isDrawerOpen ? styles.sidebarOpen : ""}`}
+        aria-label="Gestión de contexto, proyectos y conversaciones"
+      >
+        <div className={styles.drawerHeader}>
+          <span className={styles.drawerTitle}>Contexto e historial</span>
+          <button
+            type="button"
+            ref={drawerCloseRef}
+            className={styles.drawerCloseButton}
+            onClick={handleCloseDrawer}
+            aria-label="Cerrar panel de contexto e historial"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
+        </div>
         {/* Scope Selector */}
         <section className={styles.sidebarSection}>
           <div className={styles.sectionHeader}>
@@ -1663,12 +1811,17 @@ export function HermesAssistantInterface() {
       </aside>
 
       {/* Main Chat Area */}
-      <section className={styles.chatArea} aria-label="Espacio conversacional MisharuDeep">
+      <section
+        className={styles.chatArea}
+        aria-label="Espacio conversacional MisharuDeep"
+        inert={isDrawerOpen ? true : undefined}
+        aria-hidden={isDrawerOpen ? "true" : undefined}
+      >
+        {/* Contextual Conversation Header (F2-UX-I3-I3-A2-HEADER-C2) */}
         <header className={styles.chatHeader}>
           <div className={styles.headerLeft}>
             <div className={styles.headerTitleRow}>
-              <h2 className={styles.chatTitle}>MisharuDeep</h2>
-              <span className={styles.headerSalaLabel}>Sala de Deliberación</span>
+              <h2 className={styles.chatTitle}>Sala de Deliberación</h2>
               <span className={styles.scopeBadge}>
                 {scopeKind === "general" ? "Ámbito general" : "Expediente"}
               </span>
@@ -1775,15 +1928,15 @@ export function HermesAssistantInterface() {
                 ? "Conversación Inactiva"
                 : dispatchError.code === "quota_exhausted"
                 ? "Límite de Cuota Alcanzado"
-                : dispatchError.code === "subject_concurrency_conflict"
-                ? "Mensaje en Procesamiento Simultáneo"
-                : dispatchError.code === "provider_daily_limit_exhausted"
-                ? "Capacidad Diaria del Servicio Completada"
-                : dispatchError.code === "control_unavailable" || dispatchError.code === "http_503"
-                ? "Servicio Temporalmente No Disponible"
-                : dispatchError.code === "provider_outcome_unknown"
-                ? "Resultado Incierto (Timeout de Proveedor)"
-                : "Error en el Despacho"}
+                      : dispatchError.code === "subject_concurrency_conflict"
+                        ? "Mensaje en Procesamiento Simultáneo"
+                        : dispatchError.code === "provider_daily_limit_exhausted"
+                          ? "Capacidad Diaria del Servicio Completada"
+                          : dispatchError.code === "control_unavailable" || dispatchError.code === "http_503"
+                            ? "Servicio Temporalmente No Disponible"
+                            : dispatchError.code === "provider_outcome_unknown"
+                              ? "Resultado Incierto (Timeout de Proveedor)"
+                              : "Error en el Despacho"}
             </strong>
             <span>{dispatchError.message}</span>
             {dispatchError.code === "provider_outcome_unknown" && (
@@ -1904,40 +2057,62 @@ export function HermesAssistantInterface() {
 
         {/* Message Composer */}
         <form onSubmit={handleSendMessage} className={styles.composerArea}>
-          <label htmlFor="hermes-message-input" className={styles.visuallyHidden}>
-            Consulta jurídica para MisharuDeep
-          </label>
-          <textarea
-            id="hermes-message-input"
-            className={styles.textarea}
-            placeholder={
-              !selectedConversationId
-                ? "Seleccione o cree una conversación para escribir..."
-                : "Plantee su consulta jurídica o análisis jurisprudencial..."
-            }
-            value={inputText}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            disabled={!selectedConversationId || isProcessing}
-            maxLength={20000}
-            rows={3}
-            aria-label="Consulta jurídica para MisharuDeep"
-            aria-describedby="composer-char-count"
-            aria-invalid={dispatchError ? "true" : undefined}
-          />
-          <div className={styles.composerBottom}>
-            <span id="composer-char-count" className={styles.charCount}>{inputText.length} / 20000</span>
-            <button
-              type="submit"
-              className={styles.sendButton}
-              aria-busy={isProcessing}
-              disabled={
-                !selectedConversationId ||
-                isProcessing ||
-                inputText.trim().length === 0
+          <div className={styles.composerContainer}>
+            <label htmlFor="hermes-message-input" className={styles.visuallyHidden}>
+              Consulta jurídica para MisharuDeep
+            </label>
+            <textarea
+              id="hermes-message-input"
+              ref={textareaRef}
+              className={styles.textarea}
+              placeholder={
+                !selectedConversationId
+                  ? "Seleccione o cree una conversación para escribir..."
+                  : "Plantee su consulta jurídica o análisis jurisprudencial..."
               }
-            >
-              {isProcessing ? "Procesando..." : "Enviar consulta"}
-            </button>
+              value={inputText}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              disabled={!selectedConversationId || isProcessing}
+              maxLength={20000}
+              rows={3}
+              aria-label="Consulta jurídica para MisharuDeep"
+              aria-describedby="composer-char-count"
+              aria-invalid={dispatchError ? "true" : undefined}
+            />
+            <div className={styles.composerBottom}>
+              <div className={styles.composerTools}>
+                <button
+                  type="button"
+                  ref={drawerToggleRef}
+                  className={styles.contextPanelButton}
+                  onClick={handleToggleDrawer}
+                  aria-expanded={isDrawerOpen}
+                  aria-controls="hermes-sidebar-drawer"
+                  aria-label={isDrawerOpen ? "Cerrar contexto e historial" : "Contexto e historial"}
+                  title="Contexto e historial"
+                >
+                  <span className={styles.contextPanelIcon} aria-hidden="true">
+                    ☰
+                  </span>
+                  <span className={styles.contextPanelText}>Contexto e historial</span>
+                </button>
+              </div>
+              <div className={styles.composerActions}>
+                <span id="composer-char-count" className={styles.charCount}>{inputText.length} / 20000</span>
+                <button
+                  type="submit"
+                  className={styles.sendButton}
+                  aria-busy={isProcessing}
+                  disabled={
+                    !selectedConversationId ||
+                    isProcessing ||
+                    inputText.trim().length === 0
+                  }
+                >
+                  {isProcessing ? "Procesando..." : "Enviar consulta"}
+                </button>
+              </div>
+            </div>
           </div>
         </form>
       </section>

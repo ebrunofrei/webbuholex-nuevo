@@ -144,7 +144,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /MisharuDeep/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
     });
 
     // Check Sala de Deliberación and General scope badge
@@ -163,7 +163,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /MisharuDeep/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
     });
 
     // Scope badge indicates Expediente
@@ -171,7 +171,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
 
     // Displays real project name in header context text
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Return link points to exact project dossier
@@ -209,7 +209,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /MisharuDeep/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
     });
 
     // Verifica que se solicita realmente GET /api/workspace/projects/[projectId]
@@ -237,7 +237,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Turn indicator visible in header
@@ -253,7 +253,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Select project p-2
@@ -261,13 +261,13 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     fireEvent.change(projectSelect, { target: { value: "p-2" } });
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Amparo Constitucional BúhoLex/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Amparo Constitucional BúhoLex/i)).toBeInTheDocument();
     });
 
     const returnLink = screen.getByRole("link", { name: /Regresar al expediente Amparo Constitucional BúhoLex/i });
     expect(returnLink).toBeInTheDocument();
     expect(returnLink).toHaveAttribute("href", "/app/proyectos/p-2");
-    expect(screen.queryByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Proyecto: Expediente Casación 4512-2023/i)).not.toBeInTheDocument();
   });
 
   it("C6: Si hay un borrador no enviado, al hacer clic en 'Ver expediente' intercepta con diálogo de advertencia", async () => {
@@ -277,7 +277,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Write draft in composer
@@ -312,7 +312,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Write draft
@@ -394,7 +394,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
     });
 
     // Submit a message to enter isProcessing
@@ -451,7 +451,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      const heading = screen.getByRole("heading", { level: 2, name: /MisharuDeep/i });
+      const heading = screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i });
       expect(heading).toBeInTheDocument();
     });
 
@@ -506,7 +506,7 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /MisharuDeep/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
     });
 
     // Verifica que se solicita realmente GET /api/workspace/projects/[projectId]
@@ -1090,7 +1090,11 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
 
     // Liberar promesa pendiente
     await act(async () => {
-      resolveDispatch!(
+      expect(resolveDispatch).toBeDefined();
+      if (!resolveDispatch) {
+        throw new Error("resolveDispatch is not defined");
+      }
+      resolveDispatch(
         createJsonResponse({
           ok: true,
           data: {
@@ -1118,8 +1122,76 @@ describe("HermesAssistantInterface - Deliberation Header (F2-UX-I3-I2 Criteria C
     const projectNameNode = screen.getByTitle("Expediente Casación 4512-2023");
     expect(projectNameNode).toBeInTheDocument();
     expect(projectNameNode.className).toContain("projectNameText");
-    expect(projectNameNode).toHaveTextContent(/Agente jurídico cognitivo de BúhoLex · Proyecto: Expediente Casación 4512-2023/i);
+    expect(projectNameNode).toHaveTextContent(/Proyecto: Expediente Casación 4512-2023/i);
     expect(projectNameNode).toHaveAttribute("tabindex", "0");
     expect(projectNameNode).toHaveAttribute("aria-label", "Proyecto completo: Expediente Casación 4512-2023");
+  });
+
+  // =========================================================================
+  // F2-UX-I3-I3-A2-HEADER-C2: REFINAMIENTO DEL ENCABEZADO CONTEXTUAL
+  // =========================================================================
+  describe("F2-UX-I3-I3-A2-HEADER-C2: Refinamiento del encabezado contextual sobrio y compacto", () => {
+    it("HEADER-C2-01: Título principal discreto 'Sala de Deliberación' sin duplicación visual de marca MisharuDeep", async () => {
+      mockSearchParams = new URLSearchParams("");
+      global.fetch = setupDefaultFetch();
+
+      const { container } = render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { level: 2, name: /^Sala de Deliberación$/i })).toBeInTheDocument();
+      });
+
+      // El título visible y único de nivel 2 es Sala de Deliberación
+      const chatTitle = container.querySelector('[class*="chatTitle"]');
+      expect(chatTitle).toHaveTextContent("Sala de Deliberación");
+
+      // Ausencia total de encabezado redundante MisharuDeep dentro de la sala
+      expect(screen.queryByRole("heading", { level: 2, name: /MisharuDeep/i })).not.toBeInTheDocument();
+      expect(container.querySelector('h2[class*="visuallyHidden"]')).toBeNull();
+    });
+
+    it("HEADER-C2-02: Presentación contextual compacta en ámbito General", async () => {
+      mockSearchParams = new URLSearchParams("");
+      global.fetch = setupDefaultFetch();
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
+      });
+
+      expect(screen.getByText("Ámbito general")).toBeInTheDocument();
+      expect(screen.getByText(/Conversación general/i)).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /Ver expediente/i })).not.toBeInTheDocument();
+    });
+
+    it("HEADER-C2-03: Presentación contextual compacta en ámbito Proyecto con nombre real y enlace 'Ver expediente'", async () => {
+      mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+      global.fetch = setupDefaultFetch();
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { level: 2, name: /Sala de Deliberación/i })).toBeInTheDocument();
+      });
+
+      expect(screen.getByText("Expediente")).toBeInTheDocument();
+      expect(screen.getByText(/Proyecto: Expediente Casación 4512-2023/i)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Regresar al expediente/i })).toHaveAttribute("href", "/app/proyectos/p-1");
+      expect(screen.getByText(/Turno #2/i)).toBeInTheDocument();
+    });
+
+    it("HEADER-C2-04: Acciones secundarias conservadas (botón Archivar y estado de cifrado AES-256-GCM)", async () => {
+      mockSearchParams = new URLSearchParams("projectId=p-1&conversationId=c-1");
+      global.fetch = setupDefaultFetch();
+
+      render(<HermesAssistantInterface />);
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Archivar conversación actual/i })).toBeInTheDocument();
+      });
+
+      expect(screen.getByText("Cifrado AES-256-GCM")).toBeInTheDocument();
+    });
   });
 });

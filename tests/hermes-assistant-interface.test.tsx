@@ -130,7 +130,7 @@ describe("HermesAssistantInterface Component", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
       expect(screen.getByText(/Proyecto: Proyecto Casaciones/i)).toBeInTheDocument();
       expect(screen.getByText("¿Cuál es el criterio vinculante del Pleno Casatorio?")).toBeInTheDocument();
       expect(screen.getByText(/El criterio vinculante establece la posesión/i)).toBeInTheDocument();
@@ -212,7 +212,7 @@ describe("HermesAssistantInterface Component", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
     });
 
     const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
@@ -290,7 +290,7 @@ describe("HermesAssistantInterface Component", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
     });
 
     const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
@@ -364,7 +364,7 @@ describe("HermesAssistantInterface Component", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
     });
 
     const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
@@ -442,7 +442,7 @@ describe("HermesAssistantInterface Component", () => {
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
     });
 
     const textarea = screen.getByPlaceholderText(/Plantee su consulta jurídica/i);
@@ -543,7 +543,7 @@ describe("HermesAssistantInterface Component", () => {
 
     // Assert MisharuDeep header and general conversation context
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "MisharuDeep", level: 2 })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Sala de Deliberación", level: 2 })).toBeInTheDocument();
       expect(screen.getByText(/Conversación general/i)).toBeInTheDocument();
       expect(screen.getByText(/General conv-gen/i)).toBeInTheDocument();
     });
@@ -2091,7 +2091,7 @@ describe("EVII-04-FRONTEND-01A: Comprehensive Verification Suite (Requirements 0
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /^MisharuDeep$/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /^Sala de Deliberación$/i })).toBeInTheDocument();
     });
 
     expect(screen.getByText(/Agente jurídico cognitivo de BúhoLex/i)).toBeInTheDocument();
@@ -2109,7 +2109,7 @@ describe("EVII-04-FRONTEND-01A: Comprehensive Verification Suite (Requirements 0
     render(<HermesAssistantInterface />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: /^MisharuDeep$/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: /^Sala de Deliberación$/i })).toBeInTheDocument();
     });
 
     expect(screen.queryByText(/asistente Hermes/i)).not.toBeInTheDocument();
