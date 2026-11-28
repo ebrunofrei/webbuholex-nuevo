@@ -137,6 +137,7 @@ export function createWorkspaceConversationRuntime(
     nodeEnv === "production" ||
     appEnv === "production" ||
     appEnv === "staging" ||
+    appEnv === "preview" ||
     vercelEnv === "production" ||
     vercelEnv === "preview";
 

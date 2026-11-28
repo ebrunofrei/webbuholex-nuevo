@@ -7,6 +7,7 @@ export type WorkspaceConversationProviderKind = "simulated" | "openai";
 export type WorkspaceDeploymentEnvironment =
   | "production"
   | "staging"
+  | "preview"
   | "test"
   | "development";
 
@@ -205,6 +206,7 @@ export function resolveWorkspaceDeploymentEnvironment(
     appEnv &&
     appEnv !== "production" &&
     appEnv !== "staging" &&
+    appEnv !== "preview" &&
     appEnv !== "development" &&
     appEnv !== "local" &&
     appEnv !== "test"
@@ -231,9 +233,9 @@ export function resolveWorkspaceDeploymentEnvironment(
       "contradictory_environment_configuration: APP_ENV=production cannot be combined with NODE_ENV=development"
     );
   }
-  if (appEnv === "staging" && nodeEnv === "production") {
+  if (appEnv === "staging" && nodeEnv === "development") {
     throw new WorkspaceConversationConfigError(
-      "contradictory_environment_configuration: APP_ENV=staging cannot be combined with NODE_ENV=production"
+      "contradictory_environment_configuration: APP_ENV=staging cannot be combined with NODE_ENV=development"
     );
   }
   if (vercelEnv === "production" && appEnv === "staging") {
@@ -241,9 +243,19 @@ export function resolveWorkspaceDeploymentEnvironment(
       "contradictory_environment_configuration: VERCEL_ENV=production cannot be combined with APP_ENV=staging"
     );
   }
+  if (vercelEnv === "production" && appEnv === "preview") {
+    throw new WorkspaceConversationConfigError(
+      "contradictory_environment_configuration: VERCEL_ENV=production cannot be combined with APP_ENV=preview"
+    );
+  }
   if (vercelEnv === "preview" && appEnv === "production") {
     throw new WorkspaceConversationConfigError(
       "contradictory_environment_configuration: VERCEL_ENV=preview cannot be combined with APP_ENV=production"
+    );
+  }
+  if (vercelEnv === "development" && appEnv === "production") {
+    throw new WorkspaceConversationConfigError(
+      "contradictory_environment_configuration: VERCEL_ENV=development cannot be combined with APP_ENV=production"
     );
   }
   if (vercelEnv === "production" && nodeEnv === "development") {
@@ -256,27 +268,100 @@ export function resolveWorkspaceDeploymentEnvironment(
       "contradictory_environment_configuration: VERCEL_ENV=preview cannot be combined with NODE_ENV=development"
     );
   }
+  if (
+    (env.WORKSPACE_STAGING_AUTHORIZED === "true" ||
+      env.WORKSPACE_STAGING_DEPLOYMENT_SCOPE?.trim().toLowerCase() === "staging") &&
+    appEnv !== "staging"
+  ) {
+    throw new WorkspaceConversationConfigError(
+      "contradictory_environment_configuration: WORKSPACE_STAGING_AUTHORIZED=true requires APP_ENV=staging"
+    );
+  }
+
+  // Context indicators
+  const isVercelContext = env.VERCEL === "1" || Boolean(vercelEnv);
+  const designatedStagingBranch = env.WORKSPACE_STAGING_BRANCH?.trim() || "staging";
+  const gitCommitRef = env.VERCEL_GIT_COMMIT_REF?.trim();
+  const hasAdminStagingAuthorization =
+    env.WORKSPACE_STAGING_AUTHORIZED === "true" ||
+    env.WORKSPACE_STAGING_DEPLOYMENT_SCOPE?.trim().toLowerCase() === "staging";
+
+  // Strict Vercel incomplete identity check:
+  // In a context identified as Vercel (VERCEL=1), missing VERCEL_ENV cannot be resolved as production or staging
+  if (isVercelContext && !vercelEnv) {
+    if (appEnv === "production") {
+      throw new WorkspaceConversationConfigError(
+        "incomplete_deployment_identity: VERCEL=1 requires explicit VERCEL_ENV=production for production deployment"
+      );
+    }
+  }
 
   // 3. Positive match for Production
-  if (
-    nodeEnv === "production" ||
-    appEnv === "production" ||
-    vercelEnv === "production"
-  ) {
+  // Institutional Production in Vercel strictly requires positive signal VERCEL_ENV=production.
+  // APP_ENV=production alone in an incomplete Vercel context never classifies as production.
+  // NODE_ENV=production alone in Vercel preview or staging builds NEVER classifies as production.
+  const isVercelProduction = isVercelContext && vercelEnv === "production";
+  const isNonVercelProduction =
+    !isVercelContext &&
+    (appEnv === "production" || (nodeEnv === "production" && !appEnv && !hasAdminStagingAuthorization));
+
+  if (isVercelProduction || isNonVercelProduction) {
     return "production";
   }
 
-  // 4. Positive match for Staging
-  if (appEnv === "staging" || vercelEnv === "preview") {
+  // 4. Staging vs Preview Resolution
+  if (appEnv === "staging") {
+    if (isVercelContext) {
+      // In Vercel, Staging authorization strictly requires CUMULATIVE verification:
+      // 1. VERCEL_ENV must be explicitly "preview" (missing or development fails closed)
+      if (!vercelEnv) {
+        throw new WorkspaceConversationConfigError(
+          "unauthorized_staging_deployment: Vercel staging deployment requires explicit VERCEL_ENV=preview (missing VERCEL_ENV in Vercel context)"
+        );
+      }
+      if (vercelEnv === "development") {
+        throw new WorkspaceConversationConfigError(
+          "unauthorized_staging_deployment: VERCEL_ENV=development cannot be authorized as staging"
+        );
+      }
+      if (vercelEnv !== "preview") {
+        throw new WorkspaceConversationConfigError(
+          `unauthorized_staging_deployment: Vercel staging deployment requires VERCEL_ENV=preview (received '${vercelEnv}')`
+        );
+      }
+
+      // 2. Must be deployed from designated staging branch
+      if (!gitCommitRef || gitCommitRef !== designatedStagingBranch) {
+        throw new WorkspaceConversationConfigError(
+          `unauthorized_staging_deployment: APP_ENV=staging in Vercel requires deployment from designated branch '${designatedStagingBranch}' (received '${gitCommitRef ?? "unknown"}')`
+        );
+      }
+
+      // 3. Must possess positive managed staging authorization flag
+      if (!hasAdminStagingAuthorization) {
+        throw new WorkspaceConversationConfigError(
+          `unauthorized_staging_deployment: branch '${designatedStagingBranch}' requires express staging authorization marker (e.g. WORKSPACE_STAGING_AUTHORIZED=true)`
+        );
+      }
+
+      return "staging";
+    }
+
+    // In non-Vercel context (e.g. isolated test or self-hosted staging)
     return "staging";
   }
 
-  // 5. Positive match for Test
+  // 5. Positive match for Ordinary Preview
+  if (vercelEnv === "preview" || appEnv === "preview") {
+    return "preview";
+  }
+
+  // 6. Positive match for Test
   if (nodeEnv === "test" || appEnv === "test") {
     return "test";
   }
 
-  // 6. Positive match for Development (strictly recognized)
+  // 7. Positive match for Development (strictly recognized)
   if (
     nodeEnv === "development" ||
     appEnv === "development" ||
@@ -291,9 +376,9 @@ export function resolveWorkspaceDeploymentEnvironment(
     return "development";
   }
 
-  // 7. Unknown or incomplete environment: fail closed (NO permissive fallback)
+  // 8. Unknown or incomplete environment: fail closed (NO permissive fallback)
   throw new WorkspaceConversationConfigError(
-    "unrecognized_deployment_environment: deployment environment is unknown or not explicitly recognized (expected production, staging, test, or development)"
+    "unrecognized_deployment_environment: deployment environment is unknown or not explicitly recognized (expected production, staging, preview, test, or development)"
   );
 }
 
@@ -353,6 +438,31 @@ export function resolveWorkspaceConversationProviderPolicy(
     }
     throw new WorkspaceConversationConfigError(
       "real_conversational_provider_missing: No authorized real conversational LLM provider is configured for staging"
+    );
+  }
+
+  // Ordinary preview prohibition & fail-closed protection
+  if (environment === "preview") {
+    if (
+      env.WORKSPACE_CONVERSATION_ENABLE_SIMULATOR === "true" ||
+      env.WORKSPACE_CONVERSATION_ALLOW_SIMULATOR === "true"
+    ) {
+      throw new WorkspaceConversationConfigError(
+        "simulation_override_prohibited_in_preview: Simulation exception flags are strictly prohibited in preview environments"
+      );
+    }
+    if (rawProvider === "simulated") {
+      throw new WorkspaceConversationConfigError(
+        "simulated_provider_prohibited_in_preview: SimulatedWorkspaceConversationProvider is strictly prohibited in preview deployments (simulated_provider_prohibited_in_staging)"
+      );
+    }
+    if (rawProvider === "openai") {
+      throw new WorkspaceConversationConfigError(
+        "preview_conversational_provider_blocked: Real conversational LLM provider is blocked in ordinary preview deployments. Express staging authorization is required."
+      );
+    }
+    throw new WorkspaceConversationConfigError(
+      "preview_conversational_provider_blocked: Conversational provider is disabled in ordinary preview deployments"
     );
   }
 
